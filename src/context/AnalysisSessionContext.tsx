@@ -16,6 +16,15 @@ import {
   extractVideoKeyframes,
   uploadVideoChunked,
 } from '../lib/videoUtils';
+import {
+  buildGoogleDrivePreviewUrl,
+  buildGoogleDriveViewUrl,
+  GoogleDriveApiError,
+  listGoogleDriveVideos,
+  parseGoogleDriveFileId,
+  type GoogleDriveVideoItem,
+} from '../lib/googleDriveUtils';
+import { connectGoogleDriveWithToken, getDriveAccessToken } from '../lib/firebase';
 import { saveMatchRecord, syncCloudPreviewToMatch } from '../lib/matchRepository';
 
 const LINEUP_STORAGE_KEY = 'taktikpitch_live_lineup_v1';
@@ -81,8 +90,18 @@ interface LiveSessionState {
 }
 
 interface UploadSessionState {
+  inputMode: 'file' | 'drive';
   selectedFile: File | null;
   previewUrl: string | null;
+  driveUrlInput: string;
+  driveFileId: string | null;
+  driveFileName: string;
+  drivePreviewUrl: string | null;
+  driveConnected: boolean;
+  driveVideos: GoogleDriveVideoItem[];
+  loadingDriveVideos: boolean;
+  driveError: string | null;
+  driveEnableApiUrl: string | null;
   sport: SportType;
   title: string;
   homeTeam: string;
@@ -118,7 +137,12 @@ interface AnalysisSessionContextValue {
   captureLiveFrameNow: () => Promise<void>;
   finishAndSaveLiveMatch: () => Promise<void>;
   stopLiveAnalysis: () => void;
-  // Upload setters & actions
+  // Upload & Google Drive setters & actions
+  setUploadInputMode: (mode: 'file' | 'drive') => void;
+  setDriveUrlInput: (url: string) => void;
+  selectDriveVideoItem: (item: GoogleDriveVideoItem) => void;
+  connectGoogleDrive: () => Promise<void>;
+  refreshGoogleDriveVideos: (search?: string) => Promise<void>;
   setUploadSport: (sport: SportType) => void;
   setUploadTitle: (t: string) => void;
   setUploadHomeTeam: (name: string) => void;
@@ -183,9 +207,19 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
   const [latestUpdate, setLatestUpdate] = useState<LiveTacticalUpdate | null>(null);
   const [liveStream, setLiveStream] = useState<MediaStream | null>(null);
 
-  // Upload state
+  // Upload & Google Drive state
+  const [uploadInputMode, setUploadInputMode] = useState<'file' | 'drive'>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [driveUrlInput, setDriveUrlInputState] = useState('');
+  const [driveFileId, setDriveFileId] = useState<string | null>(null);
+  const [driveFileName, setDriveFileName] = useState('');
+  const [drivePreviewUrl, setDrivePreviewUrl] = useState<string | null>(null);
+  const [driveToken, setDriveToken] = useState<string | null>(() => getDriveAccessToken());
+  const [driveVideos, setDriveVideos] = useState<GoogleDriveVideoItem[]>([]);
+  const [loadingDriveVideos, setLoadingDriveVideos] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveEnableApiUrl, setDriveEnableApiUrl] = useState<string | null>(null);
   const [uploadSport, setUploadSport] = useState<SportType>('futsal');
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadHomeTeam, setUploadHomeTeam] = useState('Garuda FC');
@@ -210,6 +244,42 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
       // ignore quota errors
     }
   }, [teamLineup]);
+
+  // Sync Drive access token when user signs in/out via header
+  const driveAutoLoadedForTokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    const token = getDriveAccessToken();
+    setDriveToken(token);
+    if (!ownerId || ownerId === 'local') {
+      setDriveVideos([]);
+      driveAutoLoadedForTokenRef.current = null;
+    }
+  }, [ownerId]);
+
+  useEffect(() => {
+    const token = driveToken || getDriveAccessToken();
+    if (
+      uploadInputMode === 'drive' &&
+      token &&
+      driveAutoLoadedForTokenRef.current !== token
+    ) {
+      driveAutoLoadedForTokenRef.current = token;
+      setLoadingDriveVideos(true);
+      listGoogleDriveVideos(token)
+        .then((list) => {
+          setDriveVideos(list);
+          setDriveError(null);
+          setDriveEnableApiUrl(null);
+        })
+        .catch((err) => {
+          setDriveError(err instanceof Error ? err.message : 'Gagal memuat video Google Drive.');
+          if (err instanceof GoogleDriveApiError && err.enableUrl) {
+            setDriveEnableApiUrl(err.enableUrl);
+          }
+        })
+        .finally(() => setLoadingDriveVideos(false));
+    }
+  }, [uploadInputMode, driveToken]);
 
   // Apply admin default quality when idle
   useEffect(() => {
@@ -586,7 +656,77 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
     teamLineup,
   ]);
 
-  // Upload handlers
+  // Google Drive handlers
+  const setDriveUrlInput = useCallback((url: string) => {
+    setDriveUrlInputState(url);
+    setUploadErrorMsg(null);
+    setDriveError(null);
+    const parsedId = parseGoogleDriveFileId(url);
+    setDriveFileId(parsedId);
+    setDrivePreviewUrl(parsedId ? buildGoogleDrivePreviewUrl(parsedId) : null);
+    if (!parsedId) {
+      setDriveFileName('');
+    }
+  }, []);
+
+  const selectDriveVideoItem = useCallback(
+    (item: GoogleDriveVideoItem) => {
+      setUploadErrorMsg(null);
+      setDriveError(null);
+      setDriveFileId(item.id);
+      setDriveFileName(item.name);
+      setDriveUrlInputState(buildGoogleDriveViewUrl(item.id));
+      setDrivePreviewUrl(buildGoogleDrivePreviewUrl(item.id));
+      if (!uploadTitle) {
+        setUploadTitle(item.name.replace(/\.[^/.]+$/, '').slice(0, 100));
+      }
+    },
+    [uploadTitle]
+  );
+
+  const refreshGoogleDriveVideos = useCallback(
+    async (search = '') => {
+      const token = driveToken || getDriveAccessToken();
+      if (!token) return;
+      setLoadingDriveVideos(true);
+      setDriveError(null);
+      setDriveEnableApiUrl(null);
+      try {
+        const list = await listGoogleDriveVideos(token, search);
+        setDriveVideos(list);
+      } catch (err) {
+        setDriveError(err instanceof Error ? err.message : 'Gagal memuat video Google Drive.');
+        if (err instanceof GoogleDriveApiError && err.enableUrl) {
+          setDriveEnableApiUrl(err.enableUrl);
+        }
+      } finally {
+        setLoadingDriveVideos(false);
+      }
+    },
+    [driveToken]
+  );
+
+  const connectGoogleDrive = useCallback(async () => {
+    setDriveError(null);
+    setDriveEnableApiUrl(null);
+    setUploadErrorMsg(null);
+    setLoadingDriveVideos(true);
+    try {
+      const { accessToken } = await connectGoogleDriveWithToken();
+      setDriveToken(accessToken);
+      const list = await listGoogleDriveVideos(accessToken);
+      setDriveVideos(list);
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Gagal menghubungkan Google Drive.');
+      if (err instanceof GoogleDriveApiError && err.enableUrl) {
+        setDriveEnableApiUrl(err.enableUrl);
+      }
+    } finally {
+      setLoadingDriveVideos(false);
+    }
+  }, []);
+
+  // Upload & Drive analysis runner
   const selectUploadFile = useCallback(
     (file: File | null) => {
       if (!file) return;
@@ -622,7 +762,12 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
   }, []);
 
   const startUploadAnalysis = useCallback(async () => {
-    if (!selectedFile || uploadProcessing) return;
+    if (uploadProcessing) return;
+    if (uploadInputMode === 'file' && !selectedFile) return;
+    if (uploadInputMode === 'drive' && !driveFileId) {
+      setUploadErrorMsg('Masukkan tautan video Google Drive yang valid atau pilih video dari Google Drive.');
+      return;
+    }
 
     const controller = new AbortController();
     uploadAbortRef.current = controller;
@@ -633,18 +778,74 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
     setFrameProgress(0);
 
     try {
-      setUploadStageText('Mengunggah video HD kecepatan tinggi...');
-      const uploadRes = await uploadVideoChunked(
-        selectedFile,
-        selectedFile.name,
-        selectedFile.type || 'video/mp4',
-        (pct) => setUploadProgress(pct),
-        controller.signal
-      );
+      let videoId = '';
+      let videoMimeType = 'video/mp4';
+      let videoSizeBytes = 0;
+      let frameSource: Blob | string;
+      let resolvedDriveId = '';
+      let resolvedDriveUrl = '';
+
+      if (uploadInputMode === 'drive' && driveFileId) {
+        setUploadStageText('Mengimpor & mengonversi video Google Drive untuk analisis AI...');
+        setUploadProgress(25);
+        const activeToken = driveToken || getDriveAccessToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (activeToken) {
+          headers.Authorization = `Bearer ${activeToken}`;
+        }
+
+        const importRes = await fetch('/api/videos/import-drive', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            fileId: driveFileId,
+            driveUrl: driveUrlInput || buildGoogleDriveViewUrl(driveFileId),
+            fileName: driveFileName || undefined,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!importRes.ok) {
+          const err = await importRes.json().catch(() => ({ error: 'Gagal mengimpor video Google Drive.' }));
+          throw new Error(err.error || 'Gagal mengimpor video Google Drive.');
+        }
+
+        const imported = (await importRes.json()) as {
+          videoId: string;
+          mimeType: string;
+          sizeBytes: number;
+          streamUrl: string;
+          driveFileId: string;
+          driveUrl: string;
+        };
+
+        videoId = imported.videoId;
+        videoMimeType = imported.mimeType;
+        videoSizeBytes = imported.sizeBytes;
+        resolvedDriveId = imported.driveFileId || driveFileId;
+        resolvedDriveUrl = imported.driveUrl || buildGoogleDriveViewUrl(driveFileId);
+        frameSource = imported.streamUrl;
+        setUploadProgress(100);
+      } else if (selectedFile) {
+        setUploadStageText('Mengunggah video HD kecepatan tinggi...');
+        const uploadRes = await uploadVideoChunked(
+          selectedFile,
+          selectedFile.name,
+          selectedFile.type || 'video/mp4',
+          (pct) => setUploadProgress(pct),
+          controller.signal
+        );
+        videoId = uploadRes.videoId;
+        videoMimeType = uploadRes.mimeType;
+        videoSizeBytes = uploadRes.sizeBytes;
+        frameSource = selectedFile;
+      } else {
+        return;
+      }
 
       setUploadStageText('Memindai frame kunci dan pergerakan pemain...');
       const extracted = await extractVideoKeyframes(
-        selectedFile,
+        frameSource,
         10,
         (pct) => setFrameProgress(pct),
         controller.signal
@@ -681,15 +882,15 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
         isPublic: false,
         title: uploadTitle.trim() || `${uploadHomeTeam} vs ${uploadAwayTeam}`,
         sport: uploadSport,
-        sourceType: 'upload',
+        sourceType: uploadInputMode === 'drive' ? 'drive' : 'upload',
         homeTeam: uploadHomeTeam.trim() || 'Tim Home',
         awayTeam: uploadAwayTeam.trim() || 'Tim Away',
         homeScore: uploadHomeScore,
         awayScore: uploadAwayScore,
         durationSeconds: extracted.durationSeconds,
-        videoId: uploadRes.videoId,
-        videoMimeType: uploadRes.mimeType,
-        videoSizeBytes: uploadRes.sizeBytes,
+        videoId,
+        videoMimeType,
+        videoSizeBytes,
         resolutionLabel: extracted.resolutionLabel,
         possessionHome: aiData.possessionHome ?? 50,
         possessionAway: aiData.possessionAway ?? 50,
@@ -703,12 +904,14 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
         trainingProgram: aiData.trainingProgram || [],
         playerStats: aiData.playerStats || [],
         liveEvents: [],
+        driveFileId: resolvedDriveId || undefined,
+        driveUrl: resolvedDriveUrl || undefined,
         createdAtMs: Date.now(),
       };
 
       setUploadStageText('Menyimpan hasil & menyinkronkan preview video ke Cloud...');
       let saved = await saveMatchRecord(matchRecord);
-      if (uploadRes.videoId) {
+      if (videoId) {
         saved = await syncCloudPreviewToMatch(saved).catch(() => saved);
       }
       setLastCompletedMatch(saved);
@@ -727,6 +930,10 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
       uploadAbortRef.current = null;
     }
   }, [
+    driveFileId,
+    driveFileName,
+    driveToken,
+    driveUrlInput,
     onAnalysisSaved,
     ownerId,
     selectedFile,
@@ -736,6 +943,7 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
     uploadCoachNotes,
     uploadHomeScore,
     uploadHomeTeam,
+    uploadInputMode,
     uploadProcessing,
     uploadSport,
     uploadTitle,
@@ -767,8 +975,18 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
       liveStream,
     },
     upload: {
+      inputMode: uploadInputMode,
       selectedFile,
       previewUrl,
+      driveUrlInput,
+      driveFileId,
+      driveFileName,
+      drivePreviewUrl,
+      driveConnected: Boolean(driveToken || getDriveAccessToken()),
+      driveVideos,
+      loadingDriveVideos,
+      driveError,
+      driveEnableApiUrl,
       sport: uploadSport,
       title: uploadTitle,
       homeTeam: uploadHomeTeam,
@@ -799,6 +1017,11 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
     captureLiveFrameNow,
     finishAndSaveLiveMatch,
     stopLiveAnalysis,
+    setUploadInputMode,
+    setDriveUrlInput,
+    selectDriveVideoItem,
+    connectGoogleDrive,
+    refreshGoogleDriveVideos,
     setUploadSport,
     setUploadTitle,
     setUploadHomeTeam,

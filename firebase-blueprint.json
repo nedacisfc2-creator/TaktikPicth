@@ -138,7 +138,7 @@
         "sourceType": {
           "type": "string",
           "description": "Capture source.",
-          "enum": ["live", "upload"]
+          "enum": ["live", "upload", "drive"]
         },
         "homeTeam": {
           "type": "string",
@@ -238,6 +238,22 @@
           "type": "string",
           "description": "MIME type of cloud preview clip.",
           "maxLength": 64
+        },
+        "driveFileId": {
+          "type": "string",
+          "description": "Google Drive file ID for linked match videos.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "driveUrl": {
+          "type": "string",
+          "description": "Original Google Drive link for inline preview.",
+          "maxLength": 500
+        },
+        "lastAiPrompt": {
+          "type": "string",
+          "description": "Custom coach prompt used to refine the match analysis.",
+          "maxLength": 2000
         },
         "createdAt": {
           "type": "string",

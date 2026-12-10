@@ -15,9 +15,21 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDbId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-eb8af594-ff95-4dad-a0b1-50f1e1006c3d';
+export const db = getFirestore(app, firestoreDbId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+export const GOOGLE_DRIVE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.readonly',
+];
+for (const scope of GOOGLE_DRIVE_SCOPES) {
+  googleProvider.addScope(scope);
+}
+
+// Keep Google Workspace access token strictly in memory (never localStorage/sessionStorage)
+let cachedDriveAccessToken: string | null = null;
 
 export enum OperationType {
   CREATE = 'create',
@@ -83,12 +95,41 @@ export async function testConnection(): Promise<void> {
 
 testConnection();
 
+onAuthStateChanged(auth, (user) => {
+  if (!user) {
+    cachedDriveAccessToken = null;
+  }
+});
+
 export async function signInCoachWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (credential?.accessToken) {
+    cachedDriveAccessToken = credential.accessToken;
+  }
   return result.user;
 }
 
+export async function connectGoogleDriveWithToken(): Promise<{ user: User; accessToken: string }> {
+  const driveProvider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_DRIVE_SCOPES) {
+    driveProvider.addScope(scope);
+  }
+  const result = await signInWithPopup(auth, driveProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('Tidak mendapatkan izin akses Google Drive dari akun Google.');
+  }
+  cachedDriveAccessToken = credential.accessToken;
+  return { user: result.user, accessToken: credential.accessToken };
+}
+
+export function getDriveAccessToken(): string | null {
+  return cachedDriveAccessToken;
+}
+
 export async function signOutCoach(): Promise<void> {
+  cachedDriveAccessToken = null;
   await signOut(auth);
 }
 

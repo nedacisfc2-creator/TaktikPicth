@@ -1,5 +1,5 @@
 export type SportType = 'futsal' | 'football';
-export type CaptureSourceType = 'live' | 'upload';
+export type CaptureSourceType = 'live' | 'upload' | 'drive';
 
 export interface PlayerMovementVector {
   id: string;
@@ -106,6 +106,9 @@ export interface MatchAnalysisRecord {
   liveEvents: LiveTacticalUpdate[];
   cloudPreviewChunks?: number;
   cloudPreviewMimeType?: string;
+  driveFileId?: string;
+  driveUrl?: string;
+  lastAiPrompt?: string;
   createdAtMs?: number;
 }
 

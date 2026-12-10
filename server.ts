@@ -692,6 +692,251 @@ app.post('/api/videos/upload', upload.single('video'), async (req: Request, res:
   }
 });
 
+function extractDriveFileIdFromInput(input: string): string | null {
+  const raw = input.trim();
+  if (!raw) return null;
+  if (/^[a-zA-Z0-9_-]{10,128}$/.test(raw)) return raw;
+  const match = raw.match(/(?:\/file\/d\/|\/d\/|[?&]id=)([a-zA-Z0-9_-]{10,128})/);
+  return match?.[1] || null;
+}
+
+async function fetchGoogleDriveDownloadResponse(
+  fileId: string,
+  bearerToken: string | null
+): Promise<{
+  ok: boolean;
+  status: number;
+  response?: globalThis.Response;
+  fileName?: string;
+  mimeType?: string;
+  needsAuth?: boolean;
+  error?: string;
+}> {
+  let metaName = '';
+  let metaMime = '';
+
+  if (bearerToken) {
+    try {
+      const metaRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size&supportsAllDrives=true`,
+        { headers: { Authorization: `Bearer ${bearerToken}` } }
+      );
+      if (metaRes.ok) {
+        const meta = (await metaRes.json()) as { name?: string; mimeType?: string };
+        metaName = meta.name || '';
+        metaMime = meta.mimeType || '';
+      }
+      const mediaRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+        { headers: { Authorization: `Bearer ${bearerToken}` }, redirect: 'follow' }
+      );
+      if (mediaRes.ok && mediaRes.body) {
+        return {
+          ok: true,
+          status: 200,
+          response: mediaRes,
+          fileName: metaName,
+          mimeType: metaMime,
+        };
+      }
+    } catch {
+      // Fall through to public link strategy if OAuth fetch fails
+    }
+  }
+
+  const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+  const publicCandidates = [
+    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+    `https://drive.google.com/uc?export=download&confirm=t&id=${encodeURIComponent(fileId)}`,
+  ];
+
+  let pubRes: globalThis.Response | null = null;
+  let ct = '';
+
+  for (const candidateUrl of publicCandidates) {
+    let attemptRes = await fetch(candidateUrl, { headers: { 'User-Agent': ua }, redirect: 'follow' });
+    let attemptCt = (attemptRes.headers.get('content-type') || '').toLowerCase();
+
+    // Handle Google Drive virus-scan confirmation page for large HD video files
+    if (attemptRes.ok && attemptCt.includes('text/html')) {
+      const html = await attemptRes.text();
+      const actionMatch = html.match(/action="([^"]+drive\.usercontent\.google\.com[^"]+)"/i);
+      const idMatch = html.match(/name="id"\s+value="([^"]+)"/i);
+      const confirmMatch = html.match(/name="confirm"\s+value="([^"]+)"/i) || html.match(/confirm=([0-9A-Za-z_-]+)/i);
+      const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/i);
+
+      if (confirmMatch?.[1] || uuidMatch?.[1]) {
+        const nextUrl = new URL(
+          actionMatch?.[1]?.replace(/&amp;/g, '&') || 'https://drive.usercontent.google.com/download'
+        );
+        nextUrl.searchParams.set('id', idMatch?.[1] || fileId);
+        nextUrl.searchParams.set('export', 'download');
+        if (confirmMatch?.[1]) nextUrl.searchParams.set('confirm', confirmMatch[1]);
+        if (uuidMatch?.[1]) nextUrl.searchParams.set('uuid', uuidMatch[1]);
+        attemptRes = await fetch(nextUrl.toString(), { headers: { 'User-Agent': ua }, redirect: 'follow' });
+        attemptCt = (attemptRes.headers.get('content-type') || '').toLowerCase();
+      }
+    }
+
+    if (attemptRes.ok && attemptRes.body && !attemptCt.includes('text/html')) {
+      pubRes = attemptRes;
+      ct = attemptCt;
+      break;
+    }
+    pubRes = attemptRes;
+    ct = attemptCt;
+  }
+
+  if (!pubRes || !pubRes.ok || !pubRes.body || ct.includes('text/html')) {
+    const is404 = pubRes?.status === 404;
+    return {
+      ok: false,
+      status: is404 ? 404 : 403,
+      needsAuth: !bearerToken,
+      error: is404
+        ? 'File Google Drive tidak ditemukan. Periksa kembali tautan Google Drive Anda.'
+        : 'Video Google Drive ini masih dibatasi aksesnya. Ubah setelan berbagi file di Google Drive menjadi "Siapa saja yang memiliki link" (Anyone with the link), atau aktifkan Google Drive API pada proyek Google Cloud Anda.',
+    };
+  }
+
+  const disp = pubRes.headers.get('content-disposition') || '';
+  const nameFromDisp = disp.match(/filename\*=UTF-8''([^;]+)|filename="([^"]+)"/i);
+  const parsedName = nameFromDisp?.[1]
+    ? decodeURIComponent(nameFromDisp[1])
+    : nameFromDisp?.[2] || metaName;
+
+  return {
+    ok: true,
+    status: 200,
+    response: pubRes,
+    fileName: parsedName,
+    mimeType: metaMime || ct,
+  };
+}
+
+// Import Google Drive video (supports both OAuth Bearer token for private Drive files & public shared links)
+app.post('/api/videos/import-drive', async (req: Request, res: Response) => {
+  try {
+    const { driveUrl, fileId, fileName, mimeType } = req.body as {
+      driveUrl?: string;
+      fileId?: string;
+      fileName?: string;
+      mimeType?: string;
+    };
+
+    const resolvedId = extractDriveFileIdFromInput(fileId || driveUrl || '');
+    if (!resolvedId) {
+      res.status(400).json({ error: 'Tautan atau ID file Google Drive tidak valid.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+
+    const dl = await fetchGoogleDriveDownloadResponse(resolvedId, bearerToken);
+    if (!dl.ok || !dl.response?.body) {
+      res.status(dl.status || 403).json({
+        error: dl.error || 'Gagal mengimpor video dari Google Drive.',
+        needsAuth: Boolean(dl.needsAuth),
+      });
+      return;
+    }
+
+    const settings = readSettings();
+    const maxBytes = settings.maxUploadSizeMb * 1024 * 1024;
+    const rawName = (fileName || dl.fileName || `gdrive_${resolvedId}.mp4`).replace(/[/\\?%*:|"<>]/g, '_');
+    const rawMime = dl.mimeType || mimeType || 'video/mp4';
+    const ext = path.extname(rawName) || (rawMime.includes('webm') ? '.webm' : '.mp4');
+    const videoId = `vid_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const storedFilename = `${videoId}${ext}`;
+    const filePath = getVideoPath(storedFilename);
+
+    const reader = dl.response.body.getReader();
+    const writeStream = fs.createWriteStream(filePath);
+    let totalBytes = 0;
+    let firstChunkChecked = false;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.length === 0) continue;
+
+        if (!firstChunkChecked) {
+          firstChunkChecked = true;
+          const headText = Buffer.from(value.subarray(0, 256)).toString('utf-8').trimStart().toLowerCase();
+          if (headText.startsWith('<!doctype html') || headText.startsWith('<html')) {
+            writeStream.destroy();
+            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+            res.status(403).json({
+              error:
+                'Video Google Drive ini belum terbuka untuk umum. Hubungkan akun Google Drive Anda atau ubah setelan berbagi menjadi "Siapa saja yang memiliki link".',
+              needsAuth: !bearerToken,
+            });
+            return;
+          }
+        }
+
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          writeStream.destroy();
+          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          res.status(413).json({
+            error: `Ukuran video Google Drive melebihi batas maksimal ${settings.maxUploadSizeMb} MB.`,
+          });
+          return;
+        }
+
+        if (!writeStream.write(Buffer.from(value))) {
+          await new Promise<void>((resolve) => writeStream.once('drain', resolve));
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        writeStream.end(() => resolve());
+        writeStream.on('error', reject);
+      });
+    } catch (streamErr) {
+      writeStream.destroy();
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      throw streamErr;
+    }
+
+    if (totalBytes === 0 || !fs.existsSync(filePath)) {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      res.status(400).json({ error: 'Berkas yang diunduh dari Google Drive kosong.' });
+      return;
+    }
+
+    const meta: VideoMeta = {
+      videoId,
+      filename: storedFilename,
+      originalName: rawName,
+      mimeType: rawMime.startsWith('video/') ? rawMime : 'video/mp4',
+      sizeBytes: totalBytes,
+      normalizedWeb: false,
+      createdAt: new Date().toISOString(),
+    };
+    writeVideoMeta(meta);
+    const normalized = (await normalizeVideoForWeb(videoId)) || meta;
+
+    res.json({
+      videoId: normalized.videoId,
+      originalName: normalized.originalName,
+      mimeType: normalized.mimeType,
+      sizeBytes: normalized.sizeBytes,
+      streamUrl: `/api/videos/${normalized.videoId}/stream`,
+      downloadUrl: `/api/videos/${normalized.videoId}/download`,
+      driveFileId: resolvedId,
+      driveUrl: driveUrl || `https://drive.google.com/file/d/${resolvedId}/view`,
+    });
+  } catch (error) {
+    console.error('Google Drive import error:', error);
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Gagal mengimpor video dari Google Drive.',
+    });
+  }
+});
+
 // High-speed chunked upload initialization for large HD videos and live recording streams
 app.post('/api/videos/chunk-init', (req: Request, res: Response) => {
   try {
@@ -1379,6 +1624,223 @@ Berikan laporan analisis lengkap dalam Bahasa Indonesia profesional yang mencaku
     console.error('Full match analysis error:', error);
     res.status(503).json({
       error: error instanceof Error ? error.message : 'Gagal menganalisis pertandingan dengan Gemini AI.',
+    });
+  }
+});
+
+// Refine / edit an already-analyzed match report using a new custom AI prompt (+ optional fresh video frames)
+app.post('/api/ai/refine-match', async (req: Request, res: Response) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({ error: 'GEMINI_API_KEY belum terkonfigurasi di lingkungan server.' });
+      return;
+    }
+
+    const {
+      currentMatch,
+      customPrompt,
+      frames,
+    } = req.body as {
+      currentMatch?: {
+        title?: string;
+        sport?: 'futsal' | 'football';
+        homeTeam?: string;
+        awayTeam?: string;
+        homeScore?: number;
+        awayScore?: number;
+        durationSeconds?: number;
+        possessionHome?: number;
+        possessionAway?: number;
+        summary?: string;
+        homeStrengths?: string[];
+        homeWeaknesses?: string[];
+        awayStrengths?: string[];
+        awayWeaknesses?: string[];
+        tacticalRecommendations?: unknown[];
+        nextMatchPrep?: unknown[];
+        trainingProgram?: unknown[];
+        playerStats?: unknown[];
+        liveEvents?: Array<{ timestampSec?: number; tacticalAlert?: string; keyObservation?: string }>;
+      };
+      customPrompt?: string;
+      frames?: { timestampSec: number; imageBase64: string }[];
+    };
+
+    if (!currentMatch || !customPrompt?.trim()) {
+      res.status(400).json({ error: 'Data laporan pertandingan dan instruksi prompt AI wajib diisi.' });
+      return;
+    }
+
+    const sportLabel = currentMatch.sport === 'football' ? 'Sepak Bola' : 'Futsal';
+    const parts: Array<{ inlineData?: { mimeType: string; data: string }; text?: string }> = [];
+
+    if (Array.isArray(frames) && frames.length > 0) {
+      for (const frame of frames.slice(0, 8)) {
+        const clean = frame.imageBase64.replace(/^data:image\/\w+;base64,/, '');
+        parts.push({
+          inlineData: {
+            mimeType: 'image/jpeg',
+            data: clean,
+          },
+        });
+      }
+    }
+
+    const compactCurrent = JSON.stringify({
+      title: currentMatch.title,
+      sport: currentMatch.sport,
+      homeTeam: currentMatch.homeTeam,
+      awayTeam: currentMatch.awayTeam,
+      homeScore: currentMatch.homeScore,
+      awayScore: currentMatch.awayScore,
+      possessionHome: currentMatch.possessionHome,
+      possessionAway: currentMatch.possessionAway,
+      summary: currentMatch.summary,
+      homeStrengths: currentMatch.homeStrengths,
+      homeWeaknesses: currentMatch.homeWeaknesses,
+      awayStrengths: currentMatch.awayStrengths,
+      awayWeaknesses: currentMatch.awayWeaknesses,
+      tacticalRecommendations: currentMatch.tacticalRecommendations,
+      nextMatchPrep: currentMatch.nextMatchPrep,
+      trainingProgram: currentMatch.trainingProgram,
+      playerStats: currentMatch.playerStats,
+    }).slice(0, 28000);
+
+    const liveTimelineSummary =
+      Array.isArray(currentMatch.liveEvents) && currentMatch.liveEvents.length > 0
+        ? `\nTimeline Pengamatan Live:\n${currentMatch.liveEvents
+            .slice(-12)
+            .map((e) => `- Detik ${e.timestampSec ?? 0}: ${e.tacticalAlert || ''} (${e.keyObservation || ''})`)
+            .join('\n')}`
+        : '';
+
+    const promptText = `Anda adalah Direktur Taktik & Analis Performa ${sportLabel} level elite.
+Pelatih meminta penyempurnaan dan pembaruan hasil analisis pertandingan ${sportLabel} "${currentMatch.homeTeam || 'Tim Home'} vs ${currentMatch.awayTeam || 'Tim Away'}" yang sudah ada di bawah ini berdasarkan PROMPT TAMBAHAN PELATIH (dan frame video terbaru jika dilampirkan).
+
+PROMPT TAMBAHAN / REVISI DARI PELATIH (WAJIB DIPRIORITASKAN):
+"""
+${customPrompt.trim().slice(0, 2000)}
+"""
+
+DATA HASIL ANALISIS SAAT INI:
+${compactCurrent}
+${liveTimelineSummary}
+
+Tugas Anda:
+- Perbarui dan sempurnakan seluruh bagian laporan analisis (ringkasan, penguasaan bola, kekuatan & kelemahan kedua tim, rekomendasi taktik, persiapan laga berikutnya, program latihan, serta statistik & narasi pergerakan per pemain) agar sepenuhnya mengikuti arahan prompt tambahan pelatih di atas dalam Bahasa Indonesia yang tajam, akurat, dan profesional.
+- Pertahankan data/pemain yang sudah relevan dari analisis sebelumnya jika tidak diminta diubah oleh pelatih.`;
+
+    parts.push({ text: promptText });
+
+    const response = await generateContentWithRetry({
+      model: 'gemini-4-hydrogen',
+      contents: { parts },
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            possessionHome: { type: Type.INTEGER },
+            possessionAway: { type: Type.INTEGER },
+            summary: { type: Type.STRING },
+            homeStrengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+            homeWeaknesses: { type: Type.ARRAY, items: { type: Type.STRING } },
+            awayStrengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+            awayWeaknesses: { type: Type.ARRAY, items: { type: Type.STRING } },
+            tacticalRecommendations: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  phase: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  instruction: { type: Type.STRING },
+                  targetZone: { type: Type.STRING },
+                  expectedImpact: { type: Type.STRING },
+                },
+                required: ['phase', 'title', 'instruction', 'targetZone', 'expectedImpact'],
+              },
+            },
+            nextMatchPrep: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  priority: { type: Type.STRING },
+                  area: { type: Type.STRING },
+                  actionPlan: { type: Type.STRING },
+                  opponentCounter: { type: Type.STRING },
+                },
+                required: ['priority', 'area', 'actionPlan', 'opponentCounter'],
+              },
+            },
+            trainingProgram: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  day: { type: Type.STRING },
+                  sessionTitle: { type: Type.STRING },
+                  focusArea: { type: Type.STRING },
+                  durationMinutes: { type: Type.INTEGER },
+                  intensity: { type: Type.STRING },
+                  drillDescription: { type: Type.STRING },
+                  targetPlayers: { type: Type.STRING },
+                },
+                required: ['day', 'sessionTitle', 'focusArea', 'durationMinutes', 'intensity', 'drillDescription', 'targetPlayers'],
+              },
+            },
+            playerStats: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  playerNumber: { type: Type.INTEGER },
+                  name: { type: Type.STRING },
+                  team: { type: Type.STRING },
+                  position: { type: Type.STRING },
+                  minutesPlayed: { type: Type.INTEGER },
+                  goals: { type: Type.INTEGER },
+                  assists: { type: Type.INTEGER },
+                  shots: { type: Type.INTEGER },
+                  shotsOnTarget: { type: Type.INTEGER },
+                  passesCompleted: { type: Type.INTEGER },
+                  passAccuracy: { type: Type.INTEGER },
+                  interceptions: { type: Type.INTEGER },
+                  tackles: { type: Type.INTEGER },
+                  sprintCount: { type: Type.INTEGER },
+                  distanceKm: { type: Type.NUMBER },
+                  rating: { type: Type.NUMBER },
+                  primaryZone: { type: Type.STRING },
+                  movementAnalysis: { type: Type.STRING },
+                  pitchX: { type: Type.NUMBER },
+                  pitchY: { type: Type.NUMBER },
+                },
+                required: [
+                  'playerNumber', 'name', 'team', 'position', 'minutesPlayed',
+                  'goals', 'assists', 'shots', 'shotsOnTarget', 'passesCompleted',
+                  'passAccuracy', 'interceptions', 'tackles', 'sprintCount', 'distanceKm',
+                  'rating', 'primaryZone', 'movementAnalysis', 'pitchX', 'pitchY',
+                ],
+              },
+            },
+          },
+          required: [
+            'possessionHome', 'possessionAway', 'summary',
+            'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
+            'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram', 'playerStats',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '{}').trim());
+    res.json(parsed);
+  } catch (error) {
+    console.error('Refine match analysis error:', error);
+    res.status(503).json({
+      error: error instanceof Error ? error.message : 'Gagal memperbarui analisis pertandingan dengan Gemini AI.',
     });
   }
 });

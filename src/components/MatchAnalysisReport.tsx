@@ -22,6 +22,10 @@ import {
   X,
   RefreshCw,
   Upload,
+  ExternalLink,
+  Sparkles,
+  Pencil,
+  Save,
 } from 'lucide-react';
 import type {
   MatchAnalysisRecord,
@@ -29,7 +33,7 @@ import type {
   RegisteredCoachEntry,
 } from '../types/tactics';
 import { TacticalPitchSvg } from './TacticalPitchSvg';
-import { formatBytes, formatDuration } from '../lib/videoUtils';
+import { extractVideoKeyframes, formatBytes, formatDuration } from '../lib/videoUtils';
 import {
   fetchCloudPreviewBlobUrl,
   fetchRegisteredCoaches,
@@ -40,6 +44,7 @@ import {
   updateMatchSharedWithUids,
 } from '../lib/matchRepository';
 import { generateMatchPdfReport } from '../lib/pdfReportGenerator';
+import { buildGoogleDrivePreviewUrl, buildGoogleDriveViewUrl } from '../lib/googleDriveUtils';
 import { auth } from '../lib/firebase';
 
 interface MatchAnalysisReportProps {
@@ -75,7 +80,30 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
   const [accountShareStatus, setAccountShareStatus] = useState<string | null>(null);
   const [updatingRecipientUid, setUpdatingRecipientUid] = useState<string | null>(null);
 
+  // Edit & AI Refinement Studio state
+  const [editOpen, setEditOpen] = useState(false);
+  const [editTab, setEditTab] = useState<'ai' | 'manual'>('ai');
+  const [aiPrompt, setAiPrompt] = useState(match.lastAiPrompt || '');
+  const [rescanVideo, setRescanVideo] = useState(false);
+  const [refiningAi, setRefiningAi] = useState(false);
+  const [refineError, setRefineError] = useState<string | null>(null);
+  const [manualSaving, setManualSaving] = useState(false);
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState(match.title);
+  const [draftHomeTeam, setDraftHomeTeam] = useState(match.homeTeam);
+  const [draftAwayTeam, setDraftAwayTeam] = useState(match.awayTeam);
+  const [draftHomeScore, setDraftHomeScore] = useState(match.homeScore);
+  const [draftAwayScore, setDraftAwayScore] = useState(match.awayScore);
+  const [draftPossessionHome, setDraftPossessionHome] = useState(match.possessionHome);
+  const [draftSummary, setDraftSummary] = useState(match.summary);
+  const [draftHomeStrengths, setDraftHomeStrengths] = useState(match.homeStrengths.join('\n'));
+  const [draftHomeWeaknesses, setDraftHomeWeaknesses] = useState(match.homeWeaknesses.join('\n'));
+  const [draftAwayStrengths, setDraftAwayStrengths] = useState(match.awayStrengths.join('\n'));
+  const [draftAwayWeaknesses, setDraftAwayWeaknesses] = useState(match.awayWeaknesses.join('\n'));
+  const [draftPlayers, setDraftPlayers] = useState<PlayerMatchStat[]>(match.playerStats);
+
   const [videoMode, setVideoMode] = useState<'checking' | 'server' | 'cloud' | 'local' | 'unavailable'>('checking');
+  const [playerView, setPlayerView] = useState<'app' | 'drive'>(match.driveFileId ? 'drive' : 'app');
   const [videoSrc, setVideoSrc] = useState<string | null>(null);
   const [syncingPreview, setSyncingPreview] = useState(false);
   const blobUrlRef = useRef<string | null>(null);
@@ -101,6 +129,8 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
       URL.revokeObjectURL(blobUrlRef.current);
       blobUrlRef.current = null;
     }
+
+    setPlayerView(match.driveFileId ? 'drive' : 'app');
 
     if (!match.videoId) {
       setVideoMode('unavailable');
@@ -331,6 +361,182 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
     }
   };
 
+  const syncDraftsFromMatch = (source: MatchAnalysisRecord) => {
+    setAiPrompt(source.lastAiPrompt || '');
+    setDraftTitle(source.title);
+    setDraftHomeTeam(source.homeTeam);
+    setDraftAwayTeam(source.awayTeam);
+    setDraftHomeScore(source.homeScore);
+    setDraftAwayScore(source.awayScore);
+    setDraftPossessionHome(source.possessionHome);
+    setDraftSummary(source.summary);
+    setDraftHomeStrengths(source.homeStrengths.join('\n'));
+    setDraftHomeWeaknesses(source.homeWeaknesses.join('\n'));
+    setDraftAwayStrengths(source.awayStrengths.join('\n'));
+    setDraftAwayWeaknesses(source.awayWeaknesses.join('\n'));
+    setDraftPlayers(source.playerStats.map((p) => ({ ...p })));
+  };
+
+  const handleToggleEditor = () => {
+    if (!editOpen) {
+      syncDraftsFromMatch(match);
+      setRefineError(null);
+      setManualError(null);
+      setShareOpen(false);
+      setEditOpen(true);
+    } else {
+      setEditOpen(false);
+    }
+  };
+
+  const handleRefineWithAi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedPrompt = aiPrompt.trim();
+    if (!trimmedPrompt || refiningAi) return;
+
+    setRefiningAi(true);
+    setRefineError(null);
+    setSaveNotice(null);
+
+    try {
+      let frames: { timestampSec: number; imageBase64: string }[] | undefined;
+      if (rescanVideo && videoSrc) {
+        const extracted = await extractVideoKeyframes(videoSrc, 6).catch(() => null);
+        if (extracted?.frames?.length) {
+          frames = extracted.frames;
+        }
+      }
+
+      const resp = await fetch('/api/ai/refine-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentMatch: match,
+          customPrompt: trimmedPrompt,
+          frames,
+        }),
+      });
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Gagal memperbarui analisis menggunakan AI.');
+      }
+
+      const possHome = Math.max(
+        0,
+        Math.min(100, Math.round(Number(data.possessionHome ?? match.possessionHome) || 50))
+      );
+      const updatedRecord: MatchAnalysisRecord = {
+        ...match,
+        possessionHome: possHome,
+        possessionAway: 100 - possHome,
+        summary: typeof data.summary === 'string' && data.summary.trim() ? data.summary.trim() : match.summary,
+        homeStrengths: Array.isArray(data.homeStrengths) && data.homeStrengths.length > 0 ? data.homeStrengths : match.homeStrengths,
+        homeWeaknesses: Array.isArray(data.homeWeaknesses) && data.homeWeaknesses.length > 0 ? data.homeWeaknesses : match.homeWeaknesses,
+        awayStrengths: Array.isArray(data.awayStrengths) && data.awayStrengths.length > 0 ? data.awayStrengths : match.awayStrengths,
+        awayWeaknesses: Array.isArray(data.awayWeaknesses) && data.awayWeaknesses.length > 0 ? data.awayWeaknesses : match.awayWeaknesses,
+        tacticalRecommendations:
+          Array.isArray(data.tacticalRecommendations) && data.tacticalRecommendations.length > 0
+            ? data.tacticalRecommendations
+            : match.tacticalRecommendations,
+        nextMatchPrep:
+          Array.isArray(data.nextMatchPrep) && data.nextMatchPrep.length > 0
+            ? data.nextMatchPrep
+            : match.nextMatchPrep,
+        trainingProgram:
+          Array.isArray(data.trainingProgram) && data.trainingProgram.length > 0
+            ? data.trainingProgram
+            : match.trainingProgram,
+        playerStats:
+          Array.isArray(data.playerStats) && data.playerStats.length > 0
+            ? data.playerStats
+            : match.playerStats,
+        lastAiPrompt: trimmedPrompt,
+      };
+
+      const saved = await saveMatchRecord(updatedRecord);
+      onUpdateMatch(saved);
+      syncDraftsFromMatch(saved);
+      if (saved.playerStats.length > 0) {
+        setSelectedPlayer(saved.playerStats[0]);
+      }
+      setEditOpen(false);
+      setSaveNotice('Hasil analisis berhasil diperbarui dengan prompt AI dan disimpan.');
+      window.setTimeout(() => setSaveNotice(null), 4000);
+    } catch (err) {
+      setRefineError(
+        err instanceof Error ? err.message : 'Terjadi kendala saat memperbarui analisis dengan AI.'
+      );
+    } finally {
+      setRefiningAi(false);
+    }
+  };
+
+  const parseLineList = (text: string, fallback: string[]) => {
+    const items = text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return items.length > 0 ? items : fallback;
+  };
+
+  const updateDraftPlayer = (index: number, patch: Partial<PlayerMatchStat>) => {
+    setDraftPlayers((prev) => prev.map((p, i) => (i === index ? { ...p, ...patch } : p)));
+  };
+
+  const handleSaveManualEdits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (manualSaving) return;
+    setManualSaving(true);
+    setManualError(null);
+    setSaveNotice(null);
+
+    try {
+      const clampedPossHome = Math.max(0, Math.min(100, Math.round(Number(draftPossessionHome) || 50)));
+      const updatedRecord: MatchAnalysisRecord = {
+        ...match,
+        title: draftTitle.trim() || `${draftHomeTeam.trim() || match.homeTeam} vs ${draftAwayTeam.trim() || match.awayTeam}`,
+        homeTeam: draftHomeTeam.trim() || match.homeTeam,
+        awayTeam: draftAwayTeam.trim() || match.awayTeam,
+        homeScore: Math.max(0, Math.min(99, Math.round(Number(draftHomeScore) || 0))),
+        awayScore: Math.max(0, Math.min(99, Math.round(Number(draftAwayScore) || 0))),
+        possessionHome: clampedPossHome,
+        possessionAway: 100 - clampedPossHome,
+        summary: draftSummary.trim() || match.summary,
+        homeStrengths: parseLineList(draftHomeStrengths, match.homeStrengths),
+        homeWeaknesses: parseLineList(draftHomeWeaknesses, match.homeWeaknesses),
+        awayStrengths: parseLineList(draftAwayStrengths, match.awayStrengths),
+        awayWeaknesses: parseLineList(draftAwayWeaknesses, match.awayWeaknesses),
+        playerStats: draftPlayers.map((p) => ({
+          ...p,
+          playerNumber: Math.max(1, Math.min(99, Math.round(Number(p.playerNumber) || 1))),
+          name: p.name.trim() || `Pemain #${p.playerNumber}`,
+          position: p.position.trim() || 'Pemain',
+          goals: Math.max(0, Math.round(Number(p.goals) || 0)),
+          assists: Math.max(0, Math.round(Number(p.assists) || 0)),
+          rating: Math.max(1, Math.min(10, Number(p.rating) || 6.5)),
+        })),
+      };
+
+      const saved = await saveMatchRecord(updatedRecord);
+      onUpdateMatch(saved);
+      if (selectedPlayer) {
+        const refreshed =
+          saved.playerStats.find(
+            (p) => p.playerNumber === selectedPlayer.playerNumber && p.team === selectedPlayer.team
+          ) || saved.playerStats[0] || null;
+        setSelectedPlayer(refreshed);
+      }
+      setEditOpen(false);
+      setSaveNotice('Perubahan manual laporan berhasil disimpan.');
+      window.setTimeout(() => setSaveNotice(null), 4000);
+    } catch (err) {
+      setManualError(err instanceof Error ? err.message : 'Gagal menyimpan perubahan manual.');
+    } finally {
+      setManualSaving(false);
+    }
+  };
+
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(
     `Laporan Analisis TaktikPitch: ${match.homeTeam} ${match.homeScore}-${match.awayScore} ${match.awayTeam}\n${shareUrl}`
   )}`;
@@ -360,7 +566,13 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
                   {match.sport === 'futsal' ? 'Futsal 5v5' : 'Sepak Bola 11v11'}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>{match.sourceType === 'live' ? 'Rekaman Live Kamera' : 'Video Unggahan'}</span>
+                <span>
+                  {match.sourceType === 'live'
+                    ? 'Rekaman Live Kamera'
+                    : match.sourceType === 'drive'
+                      ? 'Tautan Google Drive'
+                      : 'Video Unggahan'}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-tabular">{match.resolutionLabel || 'HD'}</span>
                 {match.videoSizeBytes > 0 && (
@@ -378,6 +590,20 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
 
           {/* Coach Export & Share Actions */}
           <div className="flex flex-wrap items-center gap-2">
+            {!isSharedView && (
+              <button
+                type="button"
+                onClick={handleToggleEditor}
+                className={`min-h-[44px] px-4 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
+                  editOpen
+                    ? 'bg-emerald-500/15 border-emerald-500 text-emerald-200'
+                    : 'bg-slate-950 hover:bg-slate-800 border-emerald-500/40 text-emerald-300'
+                }`}
+              >
+                <Sparkles className="w-4 h-4 text-emerald-400" />
+                Edit &amp; Prompt AI
+              </button>
+            )}
             {!isSharedView && (
               <button
                 type="button"
@@ -400,6 +626,17 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
               >
                 <Download className="w-4 h-4 text-emerald-400" />
                 Unduh Video HD
+              </a>
+            )}
+            {match.driveFileId && (
+              <a
+                href={match.driveUrl || buildGoogleDriveViewUrl(match.driveFileId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors"
+              >
+                <ExternalLink className="w-4 h-4 text-emerald-400" />
+                Buka Google Drive
               </a>
             )}
             {videoMode === 'cloud' && videoSrc && (
@@ -633,6 +870,392 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
           </div>
         )}
 
+        {/* Inline Edit & AI Prompt Refinement Studio */}
+        {editOpen && !isSharedView && (
+          <div className="p-4 sm:p-5 rounded-xl bg-slate-950 border border-emerald-500/30 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-400" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">
+                    Editor Laporan &amp; Prompt Tambahan AI
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Perbarui laporan dengan instruksi baru untuk Gemini AI atau koreksi manual.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditTab('ai')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    editTab === 'ai'
+                      ? 'bg-emerald-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Prompt AI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditTab('manual')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    editTab === 'manual'
+                      ? 'bg-emerald-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Edit Manual
+                </button>
+              </div>
+            </div>
+
+            {editTab === 'ai' ? (
+              <form onSubmit={handleRefineWithAi} className="space-y-4">
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-200">
+                    Tambahkan Instruksi / Prompt Khusus untuk AI
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={aiPrompt}
+                    onChange={(e) => setAiPrompt(e.target.value)}
+                    placeholder="Contoh: Koreksi nama pemain #10 tim home menjadi Rizky Pratama (Pivot), perketat evaluasi transisi bertahan di babak kedua, dan tambahkan program latihan penyelesaian akhir."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      'Fokuskan evaluasi pada kelemahan transisi bertahan & rekomendasi pressing tinggi.',
+                      'Perjelas peran dan pergerakan taktis setiap pemain serta sesuaikan rating performa.',
+                      'Tambahkan sesi drill bola mati (set-piece) & finishing 1v1 pada program latihan.',
+                    ].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() =>
+                          setAiPrompt((prev) =>
+                            prev.trim() ? `${prev.trim()}\n${preset}` : preset
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 text-left cursor-pointer transition-colors"
+                      >
+                        + {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {videoSrc && (
+                  <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={rescanVideo}
+                      onChange={(e) => setRescanVideo(e.target.checked)}
+                      className="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+                    />
+                    <span>
+                      Sertakan pemindaian ulang frame video agar AI memeriksa ulang visual lapangan
+                    </span>
+                  </label>
+                )}
+
+                {refineError && (
+                  <div className="px-3.5 py-2.5 rounded-lg bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
+                    {refineError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditOpen(false)}
+                    className="min-h-[40px] px-4 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-300 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={refiningAi || !aiPrompt.trim()}
+                    className="min-h-[40px] px-5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                  >
+                    {refiningAi ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Memperbarui Analisis AI...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        Perbarui Analisis dengan AI
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleSaveManualEdits} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2 lg:col-span-1 space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-400">
+                      Judul Laporan
+                    </label>
+                    <input
+                      type="text"
+                      value={draftTitle}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-400">
+                      Tim Tuan Rumah &amp; Skor
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={draftHomeTeam}
+                        onChange={(e) => setDraftHomeTeam(e.target.value)}
+                        className="flex-1 h-10 px-3 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        max={99}
+                        value={draftHomeScore}
+                        onChange={(e) => setDraftHomeScore(Number(e.target.value))}
+                        className="w-16 h-10 px-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-center font-mono-tabular text-slate-100 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-400">
+                      Tim Lawan &amp; Skor
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={draftAwayTeam}
+                        onChange={(e) => setDraftAwayTeam(e.target.value)}
+                        className="flex-1 h-10 px-3 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        max={99}
+                        value={draftAwayScore}
+                        onChange={(e) => setDraftAwayScore(Number(e.target.value))}
+                        className="w-16 h-10 px-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-center font-mono-tabular text-slate-100 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-300">Penguasaan Bola</span>
+                    <span className="font-mono-tabular text-emerald-400">
+                      {draftHomeTeam || 'Home'} {draftPossessionHome}% · {draftAwayTeam || 'Away'}{' '}
+                      {100 - Math.max(0, Math.min(100, draftPossessionHome))}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={draftPossessionHome}
+                    onChange={(e) => setDraftPossessionHome(Number(e.target.value))}
+                    className="w-full accent-emerald-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-400">
+                    Ringkasan Taktik Pertandingan
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={draftSummary}
+                    onChange={(e) => setDraftSummary(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-emerald-400">
+                      Kekuatan {draftHomeTeam || 'Home'} (1 poin per baris)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={draftHomeStrengths}
+                      onChange={(e) => setDraftHomeStrengths(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-amber-400">
+                      Kelemahan {draftHomeTeam || 'Home'} (1 poin per baris)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={draftHomeWeaknesses}
+                      onChange={(e) => setDraftHomeWeaknesses(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-sky-400">
+                      Kekuatan {draftAwayTeam || 'Away'} (1 poin per baris)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={draftAwayStrengths}
+                      onChange={(e) => setDraftAwayStrengths(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-rose-400">
+                      Kelemahan {draftAwayTeam || 'Away'} (1 poin per baris)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={draftAwayWeaknesses}
+                      onChange={(e) => setDraftAwayWeaknesses(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {draftPlayers.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold text-slate-400">
+                      Koreksi Cepat Data Pemain ({draftPlayers.length} pemain)
+                    </p>
+                    <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
+                      {draftPlayers.map((p, idx) => (
+                        <div
+                          key={`${p.team}-${p.playerNumber}-${idx}`}
+                          className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 grid grid-cols-12 gap-2 items-center"
+                        >
+                          <input
+                            type="number"
+                            min={1}
+                            max={99}
+                            value={p.playerNumber}
+                            onChange={(e) =>
+                              updateDraftPlayer(idx, { playerNumber: Number(e.target.value) })
+                            }
+                            aria-label="Nomor punggung"
+                            className="col-span-2 sm:col-span-1 h-8 px-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-center font-mono-tabular text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={p.name}
+                            onChange={(e) => updateDraftPlayer(idx, { name: e.target.value })}
+                            placeholder="Nama"
+                            className="col-span-6 sm:col-span-3 h-8 px-2 rounded bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={p.position}
+                            onChange={(e) => updateDraftPlayer(idx, { position: e.target.value })}
+                            placeholder="Posisi"
+                            className="col-span-4 sm:col-span-2 h-8 px-2 rounded bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                          />
+                          <div className="col-span-4 sm:col-span-1 flex items-center gap-1">
+                            <span className="text-[10px] text-slate-500">G</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={p.goals}
+                              onChange={(e) =>
+                                updateDraftPlayer(idx, { goals: Number(e.target.value) })
+                              }
+                              className="w-full h-8 px-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-center font-mono-tabular text-slate-100"
+                            />
+                          </div>
+                          <div className="col-span-4 sm:col-span-1 flex items-center gap-1">
+                            <span className="text-[10px] text-slate-500">A</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={p.assists}
+                              onChange={(e) =>
+                                updateDraftPlayer(idx, { assists: Number(e.target.value) })
+                              }
+                              className="w-full h-8 px-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-center font-mono-tabular text-slate-100"
+                            />
+                          </div>
+                          <div className="col-span-4 sm:col-span-1 flex items-center gap-1">
+                            <span className="text-[10px] text-slate-500">Rtg</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              step={0.1}
+                              value={p.rating}
+                              onChange={(e) =>
+                                updateDraftPlayer(idx, { rating: Number(e.target.value) })
+                              }
+                              className="w-full h-8 px-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-center font-mono-tabular text-emerald-300"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={p.movementAnalysis}
+                            onChange={(e) =>
+                              updateDraftPlayer(idx, { movementAnalysis: e.target.value })
+                            }
+                            placeholder="Catatan pergerakan"
+                            className="col-span-12 sm:col-span-3 h-8 px-2 rounded bg-slate-950 border border-slate-800 text-xs text-slate-300"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {manualError && (
+                  <div className="px-3.5 py-2.5 rounded-lg bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
+                    {manualError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditOpen(false)}
+                    className="min-h-[40px] px-4 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-300 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={manualSaving}
+                    className="min-h-[40px] px-5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                  >
+                    {manualSaving ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Menyimpan...
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-4 h-4" />
+                        Simpan Perubahan Manual
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
         {/* Scoreboard & Possession Strip */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-800 items-center">
           <div className="flex items-center justify-between md:justify-start gap-4">
@@ -679,7 +1302,55 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
             className="hidden"
           />
 
-          {videoMode === 'checking' ? (
+          {match.driveFileId && (
+            <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setPlayerView('drive')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    playerView === 'drive'
+                      ? 'bg-emerald-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Preview Google Drive
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlayerView('app')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    playerView === 'app'
+                      ? 'bg-emerald-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Pemutar Video HD
+                </button>
+              </div>
+              <a
+                href={match.driveUrl || buildGoogleDriveViewUrl(match.driveFileId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
+              >
+                Buka Asli di Drive <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          )}
+
+          {match.driveFileId && playerView === 'drive' ? (
+            <div className="relative bg-slate-950">
+              <iframe
+                key={match.driveFileId}
+                src={buildGoogleDrivePreviewUrl(match.driveFileId)}
+                title={match.title}
+                allow="autoplay; fullscreen"
+                allowFullScreen
+                className="w-full aspect-video bg-slate-950 border-0"
+              />
+            </div>
+          ) : videoMode === 'checking' ? (
             <div className="w-full aspect-video bg-slate-950 flex flex-col items-center justify-center p-6 text-center gap-2">
               <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
               <p className="text-xs text-slate-400">Menyiapkan pemutar video lintas perangkat...</p>

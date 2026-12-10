@@ -105,16 +105,19 @@ service cloud.firestore {
           'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
           'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram',
           'playerStats', 'liveEvents', 'cloudPreviewChunks', 'cloudPreviewMimeType',
-          'createdAt', 'updatedAt'
+          'driveFileId', 'driveUrl', 'lastAiPrompt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && (!('sharedWithUids' in data) || isBoundedIdList(data.sharedWithUids, 25))
         && (!('cloudPreviewChunks' in data) || (data.cloudPreviewChunks is number && data.cloudPreviewChunks >= 0 && data.cloudPreviewChunks <= 24))
         && (!('cloudPreviewMimeType' in data) || isValidString(data.cloudPreviewMimeType, 0, 64))
+        && (!('driveFileId' in data) || isValidString(data.driveFileId, 0, 128))
+        && (!('driveUrl' in data) || isValidString(data.driveUrl, 0, 500))
+        && (!('lastAiPrompt' in data) || isValidString(data.lastAiPrompt, 0, 2000))
         && data.isPublic is bool
         && isValidString(data.title, 1, 140)
         && data.sport in ['futsal', 'football']
-        && data.sourceType in ['live', 'upload']
+        && data.sourceType in ['live', 'upload', 'drive']
         && isValidString(data.homeTeam, 1, 80)
         && isValidString(data.awayTeam, 1, 80)
         && data.homeScore is number && data.homeScore >= 0 && data.homeScore <= 99
@@ -232,13 +235,14 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['sharedWithUids', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['cloudPreviewChunks', 'cloudPreviewMimeType', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'homeTeam', 'awayTeam', 'homeScore', 'awayScore',
+            'title', 'sport', 'homeTeam', 'awayTeam', 'homeScore', 'awayScore',
             'durationSeconds', 'videoId', 'videoMimeType', 'videoSizeBytes', 'resolutionLabel',
             'possessionHome', 'possessionAway', 'summary',
             'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
             'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram',
             'playerStats', 'liveEvents', 'sharedWithUids', 'isPublic',
-            'cloudPreviewChunks', 'cloudPreviewMimeType', 'updatedAt'
+            'cloudPreviewChunks', 'cloudPreviewMimeType', 'driveFileId', 'driveUrl',
+            'lastAiPrompt', 'updatedAt'
           ])
         );
       allow delete: if isSignedIn()

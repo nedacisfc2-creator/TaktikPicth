@@ -112,7 +112,12 @@ export function generateMatchPdfReport(
 
   // Metadata subtitle line
   const sportLabel = match.sport === 'futsal' ? 'Futsal 5v5' : 'Sepak Bola 11v11';
-  const sourceLabel = match.sourceType === 'live' ? 'Rekaman Live Kamera' : 'Unggahan Video HD';
+  const sourceLabel =
+    match.sourceType === 'live'
+      ? 'Rekaman Live Kamera'
+      : match.sourceType === 'drive'
+        ? 'Tautan Google Drive'
+        : 'Unggahan Video HD';
   const metaLine = `${sportLabel}  ·  ${sourceLabel}  ·  Durasi ${formatDuration(match.durationSeconds)}${
     match.resolutionLabel ? `  ·  ${match.resolutionLabel}` : ''
   }${match.videoSizeBytes > 0 ? ` (${formatBytes(match.videoSizeBytes)})` : ''}`;

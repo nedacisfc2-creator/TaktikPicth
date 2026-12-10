@@ -196,7 +196,13 @@ export const MatchArchiveView: React.FC<MatchArchiveViewProps> = ({
                     {m.sport === 'futsal' ? 'Futsal' : 'Sepak Bola'}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>{m.sourceType === 'live' ? 'Live Kamera' : 'Video Unggahan'}</span>
+                  <span>
+                    {m.sourceType === 'live'
+                      ? 'Live Kamera'
+                      : m.sourceType === 'drive'
+                        ? 'Google Drive'
+                        : 'Video Unggahan'}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono-tabular">{formatDuration(m.durationSeconds)}</span>
                   {m.videoSizeBytes > 0 && (

@@ -140,7 +140,7 @@ const ActiveAnalysisStatusBar: React.FC<{
                 <span className="font-mono-tabular">Frame {upload.frameProgress}%</span>
               </div>
               <p className="text-xs text-slate-200 truncate mt-0.5">
-                {upload.stageText || upload.selectedFile?.name}
+                {upload.stageText || upload.selectedFile?.name || upload.driveFileName || 'Video Google Drive'}
               </p>
             </div>
           </div>

@@ -229,7 +229,12 @@ function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, is
     sharedWithUids: sanitizeIdList(match.sharedWithUids, 25),
     title: clampString(match.title || `${match.homeTeam} vs ${match.awayTeam}`, 140),
     sport: match.sport === 'football' ? 'football' : 'futsal',
-    sourceType: match.sourceType === 'live' ? 'live' : 'upload',
+    sourceType:
+      match.sourceType === 'live'
+        ? 'live'
+        : match.sourceType === 'drive'
+          ? 'drive'
+          : 'upload',
     homeTeam: clampString(match.homeTeam || 'Tim Home', 80),
     awayTeam: clampString(match.awayTeam || 'Tim Away', 80),
     homeScore: Math.max(0, Math.min(99, Math.round(Number(match.homeScore) || 0))),
@@ -253,6 +258,9 @@ function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, is
     liveEvents: sanitizeRecordArray(match.liveEvents, 50),
     cloudPreviewChunks: Math.max(0, Math.min(24, Math.round(Number(match.cloudPreviewChunks) || 0))),
     cloudPreviewMimeType: clampString(match.cloudPreviewMimeType || 'video/mp4', 64),
+    driveFileId: clampString(match.driveFileId || '', 128),
+    driveUrl: clampString(match.driveUrl || '', 500),
+    lastAiPrompt: clampString(match.lastAiPrompt || '', 2000),
     updatedAt: serverTimestamp(),
   };
 
@@ -375,7 +383,12 @@ function docToMatchRecord(id: string, d: Record<string, unknown>): MatchAnalysis
     isPublic: Boolean(d.isPublic),
     title: String(d.title || 'Pertandingan'),
     sport: d.sport === 'football' ? 'football' : 'futsal',
-    sourceType: d.sourceType === 'live' ? 'live' : 'upload',
+    sourceType:
+      d.sourceType === 'live'
+        ? 'live'
+        : d.sourceType === 'drive'
+          ? 'drive'
+          : 'upload',
     homeTeam: String(d.homeTeam || 'Tim Home'),
     awayTeam: String(d.awayTeam || 'Tim Away'),
     homeScore: Number(d.homeScore || 0),
@@ -409,6 +422,9 @@ function docToMatchRecord(id: string, d: Record<string, unknown>): MatchAnalysis
       : [],
     cloudPreviewChunks: Number(d.cloudPreviewChunks || 0),
     cloudPreviewMimeType: String(d.cloudPreviewMimeType || 'video/mp4'),
+    driveFileId: String(d.driveFileId || ''),
+    driveUrl: String(d.driveUrl || ''),
+    lastAiPrompt: String(d.lastAiPrompt || ''),
     createdAtMs: created,
   };
 }
