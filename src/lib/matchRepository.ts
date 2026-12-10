@@ -155,9 +155,32 @@ export async function fetchRegisteredCoaches(): Promise<RegisteredCoachEntry[]> 
           displayName: String(data.displayName || 'Pelatih'),
           clubName: String(data.clubName || ''),
           sportFocus: (data.sportFocus as RegisteredCoachEntry['sportFocus']) || 'both',
+          isDiscoverable: data.isDiscoverable !== false,
         };
       })
       .filter((entry) => entry.uid !== user.uid);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'coachDirectory');
+  }
+}
+
+export async function fetchAllCoachesForAdmin(): Promise<RegisteredCoachEntry[]> {
+  const user = auth.currentUser;
+  if (!user) return [];
+  const colRef = collection(db, 'coachDirectory');
+  try {
+    const q = query(colRef, limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: String(data.uid || d.id),
+        displayName: String(data.displayName || 'Pelatih'),
+        clubName: String(data.clubName || ''),
+        sportFocus: (data.sportFocus as RegisteredCoachEntry['sportFocus']) || 'both',
+        isDiscoverable: data.isDiscoverable !== false,
+      };
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'coachDirectory');
   }
@@ -228,6 +251,8 @@ function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, is
     trainingProgram: sanitizeRecordArray(match.trainingProgram, 14),
     playerStats: sanitizeRecordArray(match.playerStats, 24),
     liveEvents: sanitizeRecordArray(match.liveEvents, 50),
+    cloudPreviewChunks: Math.max(0, Math.min(24, Math.round(Number(match.cloudPreviewChunks) || 0))),
+    cloudPreviewMimeType: clampString(match.cloudPreviewMimeType || 'video/mp4', 64),
     updatedAt: serverTimestamp(),
   };
 
@@ -382,8 +407,122 @@ function docToMatchRecord(id: string, d: Record<string, unknown>): MatchAnalysis
     liveEvents: Array.isArray(d.liveEvents)
       ? (d.liveEvents as MatchAnalysisRecord['liveEvents'])
       : [],
+    cloudPreviewChunks: Number(d.cloudPreviewChunks || 0),
+    cloudPreviewMimeType: String(d.cloudPreviewMimeType || 'video/mp4'),
     createdAtMs: created,
   };
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const sub = bytes.subarray(i, i + step);
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const len = binary.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+/**
+ * Generates and uploads a compact universal MP4 preview into Firestore subcollection
+ * so the match video plays seamlessly on any device, browser, or shared URL.
+ */
+export async function syncCloudPreviewToMatch(
+  match: MatchAnalysisRecord
+): Promise<MatchAnalysisRecord> {
+  const user = auth.currentUser;
+  if (!user || !match.videoId) return match;
+
+  const safeId = sanitizeId(match.id);
+  const previewRes = await fetch(`/api/videos/${encodeURIComponent(match.videoId)}/cloud-preview`);
+  if (!previewRes.ok) {
+    throw new Error('Gagal menyiapkan salinan video preview di server.');
+  }
+
+  const buffer = await previewRes.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length === 0) {
+    throw new Error('File preview video kosong.');
+  }
+
+  // Ensure match document exists on Firestore before attaching chunks
+  const matchRef = doc(db, 'matches', safeId);
+  const existing = await getDoc(matchRef);
+  if (!existing.exists()) {
+    await saveMatchRecord(match);
+  }
+
+  const chunkByteSize = 550_000; // ~735KB base64 per doc, safely under 1MB Firestore limit
+  const totalChunks = Math.min(20, Math.ceil(bytes.length / chunkByteSize));
+
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * chunkByteSize;
+    const end = Math.min(bytes.length, start + chunkByteSize);
+    const b64 = uint8ToBase64(bytes.subarray(start, end));
+    const chunkRef = doc(db, 'matches', safeId, 'videoChunks', `chunk_${String(i).padStart(2, '0')}`);
+    try {
+      await setDoc(chunkRef, {
+        index: i,
+        data: b64,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `matches/${safeId}/videoChunks/chunk_${i}`);
+    }
+  }
+
+  try {
+    await updateDoc(matchRef, {
+      cloudPreviewChunks: totalChunks,
+      cloudPreviewMimeType: 'video/mp4',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `matches/${safeId}`);
+  }
+
+  const updated: MatchAnalysisRecord = {
+    ...match,
+    ownerId: user.uid,
+    cloudPreviewChunks: totalChunks,
+    cloudPreviewMimeType: 'video/mp4',
+  };
+  saveLocalMatch(updated);
+  return updated;
+}
+
+/**
+ * Retrieves cross-device MP4 preview chunks from Firestore and assembles a playable Blob URL.
+ */
+export async function fetchCloudPreviewBlobUrl(matchId: string): Promise<string | null> {
+  const safeId = sanitizeId(matchId);
+  const chunksCol = collection(db, 'matches', safeId, 'videoChunks');
+  try {
+    const snap = await getDocs(query(chunksCol, limit(24)));
+    if (snap.empty) return null;
+
+    const sorted = snap.docs
+      .map((d) => d.data() as { index?: number; data?: string })
+      .filter((item) => typeof item.data === 'string' && item.data.length > 0)
+      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+
+    if (sorted.length === 0) return null;
+    const arrays = sorted.map((item) => base64ToUint8(item.data!));
+    const blob = new Blob(arrays as unknown as BlobPart[], { type: 'video/mp4' });
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchCoachMatches(): Promise<MatchAnalysisRecord[]> {

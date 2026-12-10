@@ -13,12 +13,26 @@ import {
   Loader2,
   Plus,
   Minus,
+  Users,
+  FileDown,
+  ImageDown,
+  Upload,
+  Trash2,
+  ChevronDown,
+  ChevronUp,
+  NotebookPen,
 } from 'lucide-react';
 import { TacticalPitchSvg } from './TacticalPitchSvg';
 import { formatBytes, formatDuration } from '../lib/videoUtils';
 import { useAnalysisSession } from '../context/AnalysisSessionContext';
+import { downloadLineupImagePng, downloadLineupPdf } from '../lib/lineupExport';
+import type { LineupPlayer } from '../types/tactics';
 
-export const LiveCameraStudio: React.FC = () => {
+interface LiveCameraStudioProps {
+  brandName?: string;
+}
+
+export const LiveCameraStudio: React.FC<LiveCameraStudioProps> = ({ brandName = 'TaktikPitch' }) => {
   const {
     live,
     setLiveSport,
@@ -26,6 +40,8 @@ export const LiveCameraStudio: React.FC = () => {
     setLiveAwayTeam,
     setLiveHomeScore,
     setLiveAwayScore,
+    setLiveNotes,
+    setTeamLineup,
     setLiveQuality,
     setLiveAutoAiEnabled,
     startLiveSession,
@@ -37,10 +53,14 @@ export const LiveCameraStudio: React.FC = () => {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lineupImportRef = useRef<HTMLInputElement | null>(null);
+
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [forceLandscape, setForceLandscape] = useState(false);
+  const [showLineupPanel, setShowLineupPanel] = useState(true);
+  const [parsingLineup, setParsingLineup] = useState(false);
+  const [lineupMsg, setLineupMsg] = useState<string | null>(null);
 
-  // Re-attach persistent MediaStream whenever returning to the Live Camera screen
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!videoEl) return;
@@ -92,6 +112,86 @@ export const LiveCameraStudio: React.FC = () => {
     }
     setForceLandscape(false);
     stopLiveAnalysis();
+  };
+
+  const updatePlayerField = (
+    side: 'homePlayers' | 'awayPlayers',
+    idx: number,
+    patch: Partial<LineupPlayer>
+  ) => {
+    setTeamLineup((prev) => ({
+      ...prev,
+      [side]: prev[side].map((p, i) => (i === idx ? { ...p, ...patch } : p)),
+    }));
+  };
+
+  const addPlayerRow = (side: 'homePlayers' | 'awayPlayers') => {
+    setTeamLineup((prev) => ({
+      ...prev,
+      [side]: [
+        ...prev[side],
+        {
+          number: String(prev[side].length + 1),
+          name: '',
+          position: live.sport === 'futsal' ? 'Flank' : 'CM',
+          isStarter: prev[side].length < (live.sport === 'futsal' ? 5 : 11),
+        },
+      ],
+    }));
+  };
+
+  const removePlayerRow = (side: 'homePlayers' | 'awayPlayers', idx: number) => {
+    setTeamLineup((prev) => ({
+      ...prev,
+      [side]: prev[side].filter((_, i) => i !== idx),
+    }));
+  };
+
+  const handleImportLineupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParsingLineup(true);
+    setLineupMsg(null);
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Gagal membaca berkas.'));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await fetch('/api/ai/parse-lineup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileBase64: dataUrl,
+          mimeType: file.type || (file.name.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
+          sport: live.sport,
+          homeTeam: live.homeTeam,
+          awayTeam: live.awayTeam,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Gagal memindai susunan pemain.' }));
+        throw new Error(err.error || 'Gagal memindai susunan pemain.');
+      }
+
+      const data = await res.json();
+      setTeamLineup((prev) => ({
+        homeJerseyColor: data.homeJerseyColor || prev.homeJerseyColor,
+        awayJerseyColor: data.awayJerseyColor || prev.awayJerseyColor,
+        homePlayers: Array.isArray(data.homePlayers) && data.homePlayers.length > 0 ? data.homePlayers : prev.homePlayers,
+        awayPlayers: Array.isArray(data.awayPlayers) && data.awayPlayers.length > 0 ? data.awayPlayers : prev.awayPlayers,
+      }));
+      setLineupMsg('Daftar susunan pemain berhasil dipindai ke form.');
+    } catch (err) {
+      setLineupMsg(err instanceof Error ? err.message : 'Gagal membaca berkas susunan pemain.');
+    } finally {
+      setParsingLineup(false);
+      e.target.value = '';
+    }
   };
 
   return (
@@ -451,7 +551,7 @@ export const LiveCameraStudio: React.FC = () => {
                     : 'bg-slate-800 text-slate-400'
                 }`}
               >
-                {live.autoAiEnabled ? 'Auto AI: Aktif (7d)' : 'Auto AI: Jeda'}
+                {live.autoAiEnabled ? `Auto AI: Aktif (${live.aiIntervalSec}d)` : 'Auto AI: Jeda'}
               </button>
             </div>
 
@@ -498,7 +598,7 @@ export const LiveCameraStudio: React.FC = () => {
             </div>
             {live.liveUpdates.length === 0 ? (
               <p className="text-xs text-slate-500 py-4 text-center">
-                Update taktis real-time akan muncul di sini setiap 7 detik saat kamera live aktif.
+                Update taktis real-time akan muncul di sini setiap {live.aiIntervalSec} detik saat kamera live aktif.
               </p>
             ) : (
               <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
@@ -521,6 +621,281 @@ export const LiveCameraStudio: React.FC = () => {
               </div>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Custom Coach Analysis Detail Notes + Lineup Roster (Daftar Susunan Pemain) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Live Custom Detail Notes */}
+        <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <NotebookPen className="w-4 h-4 text-emerald-400" />
+            <h3 className="text-sm font-bold text-slate-100">Keterangan Detail Analisis Live</h3>
+          </div>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Tuliskan konteks khusus, instruksi taktik awal, posisi kamera, atau pemain lawan yang wajib dipantau. AI akan membaca keterangan ini di setiap pemindaian frame maupun laporan akhir.
+          </p>
+          <textarea
+            rows={5}
+            value={live.liveNotes}
+            onChange={(e) => setLiveNotes(e.target.value)}
+            maxLength={800}
+            placeholder="Contoh: Kamera dari tribun tengah. Fokus pantau transisi bertahan flank kiri dan pergerakan Pivot #14 tim lawan saat power play..."
+            className="w-full p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+          />
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Aktif otomatis saat kamera live berjalan</span>
+            <span className="font-mono-tabular">{live.liveNotes.length}/800</span>
+          </div>
+        </div>
+
+        {/* Daftar Susunan Pemain (DSP) + PDF & PNG Download */}
+        <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-emerald-400" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-100">
+                  Daftar Susunan Pemain & Warna Kostum
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Membantu kamera AI mengenali nomor punggung & nama pemain, serta dapat diunduh ke PDF / Gambar.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowLineupPanel((v) => !v)}
+              className="min-h-[36px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+            >
+              {showLineupPanel ? (
+                <>
+                  Sembunyikan <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  Kelola Pemain <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Export & AI Import Toolbar */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <input
+              ref={lineupImportRef}
+              type="file"
+              accept="image/*,.pdf,application/pdf"
+              onChange={handleImportLineupFile}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={parsingLineup}
+              onClick={() => lineupImportRef.current?.click()}
+              className="min-h-[40px] px-3.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {parsingLineup ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+              ) : (
+                <Upload className="w-3.5 h-3.5 text-emerald-400" />
+              )}
+              {parsingLineup ? 'Memindai DSP...' : 'Impor Foto / PDF DSP'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                downloadLineupPdf(live.sport, live.homeTeam, live.awayTeam, live.teamLineup, brandName)
+              }
+              className="min-h-[40px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Unduh PDF
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                downloadLineupImagePng(live.sport, live.homeTeam, live.awayTeam, live.teamLineup, brandName)
+              }
+              className="min-h-[40px] px-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ImageDown className="w-3.5 h-3.5" />
+              Unduh Gambar (PNG)
+            </button>
+          </div>
+
+          {lineupMsg && (
+            <p className="text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-800/60 rounded-xl px-3 py-2">
+              {lineupMsg}
+            </p>
+          )}
+
+          {showLineupPanel && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800">
+              {/* HOME ROSTER */}
+              <div className="space-y-3 bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-emerald-400 truncate">
+                    Home · {live.homeTeam}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => addPlayerRow('homePlayers')}
+                    className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Tambah
+                  </button>
+                </div>
+
+                <div>
+                  <label className="text-[11px] text-slate-400 block mb-1">Warna Kostum Home</label>
+                  <input
+                    type="text"
+                    value={live.teamLineup.homeJerseyColor}
+                    onChange={(e) =>
+                      setTeamLineup((prev) => ({ ...prev, homeJerseyColor: e.target.value }))
+                    }
+                    placeholder="Misal: Hijau / Hitam"
+                    className="w-full h-9 px-3 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {live.teamLineup.homePlayers.map((p, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                      <input
+                        type="text"
+                        value={p.number}
+                        onChange={(e) => updatePlayerField('homePlayers', idx, { number: e.target.value })}
+                        placeholder="No"
+                        maxLength={3}
+                        className="col-span-2 h-9 px-2 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono-tabular text-center text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={p.name}
+                        onChange={(e) => updatePlayerField('homePlayers', idx, { name: e.target.value })}
+                        placeholder="Nama pemain"
+                        className="col-span-5 h-9 px-2.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={p.position}
+                        onChange={(e) => updatePlayerField('homePlayers', idx, { position: e.target.value })}
+                        placeholder="Posisi"
+                        className="col-span-3 h-9 px-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updatePlayerField('homePlayers', idx, { isStarter: !p.isStarter })
+                        }
+                        title={p.isStarter ? 'Starter (Klik untuk ubah ke Cadangan)' : 'Cadangan'}
+                        className={`col-span-1 h-9 rounded-lg text-[10px] font-bold cursor-pointer ${
+                          p.isStarter
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {p.isStarter ? 'INTI' : 'CAD'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removePlayerRow('homePlayers', idx)}
+                        aria-label="Hapus pemain"
+                        className="col-span-1 h-9 flex items-center justify-center text-slate-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* AWAY ROSTER */}
+              <div className="space-y-3 bg-slate-950/60 border border-slate-800/80 rounded-xl p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-sky-400 truncate">
+                    Away · {live.awayTeam}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => addPlayerRow('awayPlayers')}
+                    className="text-xs font-semibold text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Tambah
+                  </button>
+                </div>
+
+                <div>
+                  <label className="text-[11px] text-slate-400 block mb-1">Warna Kostum Away</label>
+                  <input
+                    type="text"
+                    value={live.teamLineup.awayJerseyColor}
+                    onChange={(e) =>
+                      setTeamLineup((prev) => ({ ...prev, awayJerseyColor: e.target.value }))
+                    }
+                    placeholder="Misal: Putih / Biru"
+                    className="w-full h-9 px-3 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {live.teamLineup.awayPlayers.map((p, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                      <input
+                        type="text"
+                        value={p.number}
+                        onChange={(e) => updatePlayerField('awayPlayers', idx, { number: e.target.value })}
+                        placeholder="No"
+                        maxLength={3}
+                        className="col-span-2 h-9 px-2 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono-tabular text-center text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={p.name}
+                        onChange={(e) => updatePlayerField('awayPlayers', idx, { name: e.target.value })}
+                        placeholder="Nama pemain"
+                        className="col-span-5 h-9 px-2.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={p.position}
+                        onChange={(e) => updatePlayerField('awayPlayers', idx, { position: e.target.value })}
+                        placeholder="Posisi"
+                        className="col-span-3 h-9 px-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updatePlayerField('awayPlayers', idx, { isStarter: !p.isStarter })
+                        }
+                        title={p.isStarter ? 'Starter (Klik untuk ubah ke Cadangan)' : 'Cadangan'}
+                        className={`col-span-1 h-9 rounded-lg text-[10px] font-bold cursor-pointer ${
+                          p.isStarter
+                            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {p.isStarter ? 'INTI' : 'CAD'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removePlayerRow('awayPlayers', idx)}
+                        aria-label="Hapus pemain"
+                        className="col-span-1 h-9 flex items-center justify-center text-slate-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

@@ -95,7 +95,12 @@ export const VideoUploadAnalyzer: React.FC = () => {
                 Seret & lepas rekaman pertandingan Anda di sini, atau klik untuk memilih file dari komputer maupun HP.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500 mt-4">
-                <span>Kapasitas hingga 2 GB</span>
+                <span>
+                  Kapasitas hingga{' '}
+                  {upload.maxUploadSizeMb >= 1024
+                    ? `${(upload.maxUploadSizeMb / 1024).toFixed(1).replace(/\.0$/, '')} GB`
+                    : `${upload.maxUploadSizeMb} MB`}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span>MP4 / MOV / WebM / MKV</span>
                 <span aria-hidden="true">·</span>

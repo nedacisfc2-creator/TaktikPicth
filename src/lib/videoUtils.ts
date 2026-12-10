@@ -67,6 +67,19 @@ export async function uploadVideoChunked(
     onProgress?.(Math.min(100, Math.round((offset / totalBytes) * 100)));
   }
 
+  // Finalize & normalize to universal browser MP4 (H.264/AAC +faststart)
+  try {
+    const finRes = await fetch(`/api/videos/${encodeURIComponent(videoId)}/finalize`, {
+      method: 'POST',
+      signal,
+    });
+    if (finRes.ok) {
+      lastResult = (await finRes.json()) as UploadResult;
+    }
+  } catch {
+    // fallback safely to uploaded chunks result
+  }
+
   return lastResult;
 }
 

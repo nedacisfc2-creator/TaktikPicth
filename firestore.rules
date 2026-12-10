@@ -22,6 +22,13 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'ciamisfutsalleague@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -54,7 +61,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'displayName', 'clubName', 'sportFocus', 'isDiscoverable', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'clubName', 'sportFocus', 'isDiscoverable', 'updatedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
+        && (data.uid == request.auth.uid || isAdmin())
         && isValidString(data.displayName, 1, 100)
         && isValidString(data.clubName, 0, 100)
         && data.sportFocus in ['futsal', 'football', 'both']
@@ -69,6 +76,14 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && isValidString(data.displayName, 1, 100)
         && isValidString(data.clubName, 0, 100)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVideoChunk(data) {
+      return data.keys().hasAll(['index', 'data', 'updatedAt'])
+        && data.keys().hasOnly(['index', 'data', 'updatedAt'])
+        && data.index is number && data.index >= 0 && data.index < 24
+        && isValidString(data.data, 1, 900000)
         && data.updatedAt is timestamp;
     }
 
@@ -89,10 +104,13 @@ service cloud.firestore {
           'resolutionLabel', 'possessionHome', 'possessionAway', 'summary',
           'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
           'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram',
-          'playerStats', 'liveEvents', 'createdAt', 'updatedAt'
+          'playerStats', 'liveEvents', 'cloudPreviewChunks', 'cloudPreviewMimeType',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && (!('sharedWithUids' in data) || isBoundedIdList(data.sharedWithUids, 25))
+        && (!('cloudPreviewChunks' in data) || (data.cloudPreviewChunks is number && data.cloudPreviewChunks >= 0 && data.cloudPreviewChunks <= 24))
+        && (!('cloudPreviewMimeType' in data) || isValidString(data.cloudPreviewMimeType, 0, 64))
         && data.isPublic is bool
         && isValidString(data.title, 1, 140)
         && data.sport in ['futsal', 'football']
@@ -123,7 +141,7 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
       allow list: if false;
       allow create: if isSignedIn()
         && isValidId(userId)
@@ -133,7 +151,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(userId)
-        && request.auth.uid == userId
+        && (request.auth.uid == userId || isAdmin())
         && isValidCoachProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -144,7 +162,7 @@ service cloud.firestore {
 
     match /coachDirectory/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && existing().isDiscoverable == true;
+      allow list: if isSignedIn() && (existing().isDiscoverable == true || isAdmin());
       allow create: if isSignedIn()
         && isValidId(userId)
         && request.auth.uid == userId
@@ -152,7 +170,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(userId)
-        && request.auth.uid == userId
+        && (request.auth.uid == userId || isAdmin())
         && isValidDirectoryEntry(incoming())
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
@@ -186,12 +204,14 @@ service cloud.firestore {
           existing().isPublic == true ||
           (isSignedIn() && (
             existing().ownerId == request.auth.uid ||
+            isAdmin() ||
             ('sharedWithUids' in resource.data && request.auth.uid in existing().sharedWithUids)
           ))
         ))
       );
       allow list: if isSignedIn() && (
         existing().ownerId == request.auth.uid ||
+        isAdmin() ||
         ('sharedWithUids' in resource.data && request.auth.uid in existing().sharedWithUids)
       );
       allow create: if isSignedIn()
@@ -210,18 +230,59 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['isPublic', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['sharedWithUids', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['cloudPreviewChunks', 'cloudPreviewMimeType', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'homeTeam', 'awayTeam', 'homeScore', 'awayScore',
             'durationSeconds', 'videoId', 'videoMimeType', 'videoSizeBytes', 'resolutionLabel',
             'possessionHome', 'possessionAway', 'summary',
             'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
             'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram',
-            'playerStats', 'liveEvents', 'sharedWithUids', 'isPublic', 'updatedAt'
+            'playerStats', 'liveEvents', 'sharedWithUids', 'isPublic',
+            'cloudPreviewChunks', 'cloudPreviewMimeType', 'updatedAt'
           ])
         );
       allow delete: if isSignedIn()
         && isValidId(matchId)
         && existing().ownerId == request.auth.uid;
+
+      match /videoChunks/{chunkId} {
+        function parentMatch() {
+          return get(/databases/$(database)/documents/matches/$(matchId)).data;
+        }
+        allow get: if isValidId(matchId) && isValidId(chunkId) && (
+          parentMatch().isPublic == true ||
+          (isSignedIn() && (
+            parentMatch().ownerId == request.auth.uid ||
+            isAdmin() ||
+            ('sharedWithUids' in parentMatch() && request.auth.uid in parentMatch().sharedWithUids)
+          ))
+        );
+        allow list: if isValidId(matchId) && (
+          parentMatch().isPublic == true ||
+          (isSignedIn() && (
+            parentMatch().ownerId == request.auth.uid ||
+            isAdmin() ||
+            ('sharedWithUids' in parentMatch() && request.auth.uid in parentMatch().sharedWithUids)
+          ))
+        );
+        allow create: if isSignedIn()
+          && isValidId(matchId)
+          && isValidId(chunkId)
+          && isValidVideoChunk(incoming())
+          && incoming().updatedAt == request.time
+          && parentMatch().ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidId(matchId)
+          && isValidId(chunkId)
+          && isValidVideoChunk(incoming())
+          && incoming().updatedAt == request.time
+          && parentMatch().ownerId == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['index', 'data', 'updatedAt']);
+        allow delete: if isSignedIn()
+          && isValidId(matchId)
+          && isValidId(chunkId)
+          && parentMatch().ownerId == request.auth.uid;
+      }
     }
   }
 }

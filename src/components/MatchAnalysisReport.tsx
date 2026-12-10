@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -20,6 +20,8 @@ import {
   Users,
   UserPlus,
   X,
+  RefreshCw,
+  Upload,
 } from 'lucide-react';
 import type {
   MatchAnalysisRecord,
@@ -29,9 +31,11 @@ import type {
 import { TacticalPitchSvg } from './TacticalPitchSvg';
 import { formatBytes, formatDuration } from '../lib/videoUtils';
 import {
+  fetchCloudPreviewBlobUrl,
   fetchRegisteredCoaches,
   findRegisteredCoachByEmail,
   saveMatchRecord,
+  syncCloudPreviewToMatch,
   toggleMatchPublicShare,
   updateMatchSharedWithUids,
 } from '../lib/matchRepository';
@@ -70,6 +74,101 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
   const [emailInput, setEmailInput] = useState('');
   const [accountShareStatus, setAccountShareStatus] = useState<string | null>(null);
   const [updatingRecipientUid, setUpdatingRecipientUid] = useState<string | null>(null);
+
+  const [videoMode, setVideoMode] = useState<'checking' | 'server' | 'cloud' | 'local' | 'unavailable'>('checking');
+  const [videoSrc, setVideoSrc] = useState<string | null>(null);
+  const [syncingPreview, setSyncingPreview] = useState(false);
+  const blobUrlRef = useRef<string | null>(null);
+  const localFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadCloudFallback = async (): Promise<boolean> => {
+    const blobUrl = await fetchCloudPreviewBlobUrl(match.id);
+    if (blobUrl) {
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = blobUrl;
+      setVideoSrc(blobUrl);
+      setVideoMode('cloud');
+      return true;
+    }
+    setVideoSrc(null);
+    setVideoMode('unavailable');
+    return false;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+
+    if (!match.videoId) {
+      setVideoMode('unavailable');
+      setVideoSrc(null);
+      return;
+    }
+
+    setVideoMode('checking');
+    const serverUrl = `/api/videos/${encodeURIComponent(match.videoId)}/stream`;
+
+    (async () => {
+      try {
+        const probe = await fetch(serverUrl, { method: 'HEAD' });
+        const ct = probe.headers.get('content-type') || '';
+        if (!cancelled && probe.ok && (ct.startsWith('video/') || ct.includes('octet-stream'))) {
+          setVideoSrc(serverUrl);
+          setVideoMode('server');
+
+          // Automatically sync a compact cross-device MP4 preview to Firestore if owner hasn't synced yet
+          const user = auth.currentUser;
+          if (
+            user &&
+            (match.ownerId === user.uid || match.ownerId === 'local') &&
+            !(match.cloudPreviewChunks && match.cloudPreviewChunks > 0)
+          ) {
+            setSyncingPreview(true);
+            syncCloudPreviewToMatch(match)
+              .then((updated) => {
+                if (!cancelled) onUpdateMatch(updated);
+              })
+              .catch(() => {})
+              .finally(() => {
+                if (!cancelled) setSyncingPreview(false);
+              });
+          }
+          return;
+        }
+      } catch {
+        // ignore and try cloud fallback
+      }
+
+      if (cancelled) return;
+      const loadedCloud = await loadCloudFallback();
+      if (cancelled && loadedCloud && blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
+  }, [match.id, match.videoId]);
+
+  const handleLocalFallbackFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    const url = URL.createObjectURL(file);
+    blobUrlRef.current = url;
+    setVideoSrc(url);
+    setVideoMode('local');
+    e.target.value = '';
+  };
 
   useEffect(() => {
     if (!shareOpen || !auth.currentUser) return;
@@ -294,13 +393,23 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
                 {match.ownerId && match.ownerId !== 'local' ? 'Tersimpan di Cloud' : 'Simpan Hasil'}
               </button>
             )}
-            {match.videoId && (
+            {match.videoId && videoMode === 'server' && (
               <a
                 href={`/api/videos/${encodeURIComponent(match.videoId)}/download`}
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors"
               >
                 <Download className="w-4 h-4 text-emerald-400" />
                 Unduh Video HD
+              </a>
+            )}
+            {videoMode === 'cloud' && videoSrc && (
+              <a
+                href={videoSrc}
+                download={`${match.title.replace(/[^a-zA-Z0-9_-]/g, '_') || 'pertandingan'}.mp4`}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors"
+              >
+                <Download className="w-4 h-4 text-emerald-400" />
+                Unduh Preview MP4
               </a>
             )}
             <button
@@ -562,19 +671,82 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
       {/* Video Player + Interactive Pitch Map Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col">
-          {match.videoId ? (
-            <video
-              src={`/api/videos/${encodeURIComponent(match.videoId)}/stream`}
-              controls
-              playsInline
-              className="w-full aspect-video bg-slate-950 object-contain"
-            />
+          <input
+            ref={localFileInputRef}
+            type="file"
+            accept="video/*,.mp4,.mov,.webm,.mkv"
+            onChange={handleLocalFallbackFile}
+            className="hidden"
+          />
+
+          {videoMode === 'checking' ? (
+            <div className="w-full aspect-video bg-slate-950 flex flex-col items-center justify-center p-6 text-center gap-2">
+              <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
+              <p className="text-xs text-slate-400">Menyiapkan pemutar video lintas perangkat...</p>
+            </div>
+          ) : videoSrc ? (
+            <div className="relative bg-slate-950">
+              <video
+                key={videoSrc}
+                src={videoSrc}
+                controls
+                playsInline
+                preload="metadata"
+                crossOrigin={videoMode === 'server' ? 'anonymous' : undefined}
+                onError={() => {
+                  if (videoMode === 'server') {
+                    loadCloudFallback();
+                  } else {
+                    setVideoMode('unavailable');
+                    setVideoSrc(null);
+                  }
+                }}
+                className="w-full aspect-video bg-slate-950 object-contain"
+              />
+              {(videoMode === 'cloud' || syncingPreview) && (
+                <div className="px-4 py-2 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span>
+                    {syncingPreview
+                      ? 'Menyinkronkan salinan video cloud agar dapat diputar di perangkat & browser lain...'
+                      : 'Memutar salinan video Cloud MP4 (kompatibel lintas perangkat & browser)'}
+                  </span>
+                  {syncingPreview && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />}
+                </div>
+              )}
+            </div>
           ) : (
-            <div className="w-full aspect-video bg-slate-950 flex flex-col items-center justify-center p-6 text-center">
-              <Activity className="w-8 h-8 text-slate-600 mb-2" />
-              <p className="text-sm text-slate-400">
-                Video tidak dilampirkan — menampilkan laporan taktis & statistik tersimpan.
-              </p>
+            <div className="w-full aspect-video bg-slate-950 flex flex-col items-center justify-center p-6 text-center space-y-3">
+              <Activity className="w-8 h-8 text-slate-600" />
+              <div className="space-y-1 max-w-md">
+                <p className="text-sm font-semibold text-slate-200">
+                  Video belum tersedia di perangkat atau browser ini
+                </p>
+                <p className="text-xs text-slate-400">
+                  {match.videoId
+                    ? 'Buka laporan ini sebentar di perangkat pengunggah agar preview cloud otomatis tersinkron, atau pilih berkas video asli dari perangkat Anda.'
+                    : 'Analisis ini disimpan tanpa berkas video — laporan taktis & statistik tetap lengkap.'}
+                </p>
+              </div>
+              {match.videoId && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => loadCloudFallback()}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
+                    Muat dari Cloud
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => localFileInputRef.current?.click()}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Putar File dari Perangkat
+                  </button>
+                </div>
+              )}
             </div>
           )}
           <div className="p-5 border-t border-slate-800 flex-1">

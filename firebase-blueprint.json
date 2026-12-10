@@ -230,6 +230,15 @@
           "type": "array",
           "description": "Timestamped live tactical alerts and observations."
         },
+        "cloudPreviewChunks": {
+          "type": "number",
+          "description": "Count of base64 MP4 preview chunks stored in subcollection for cross-device playback."
+        },
+        "cloudPreviewMimeType": {
+          "type": "string",
+          "description": "MIME type of cloud preview clip.",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -271,6 +280,28 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MatchVideoChunk": {
+      "title": "MatchVideoChunk",
+      "description": "Chunked universal MP4 preview segment for cross-device/cross-browser playback.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "number",
+          "description": "Zero-based sequential chunk index."
+        },
+        "data": {
+          "type": "string",
+          "description": "Base64-encoded MP4 chunk payload.",
+          "maxLength": 900000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        }
+      },
+      "required": ["index", "data", "updatedAt"]
     }
   },
   "firestore": {
@@ -289,6 +320,10 @@
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/MatchAnalysis" },
       "description": "Saved match analyses, player metrics, and tactical blueprints."
+    },
+    "/matches/{matchId}/videoChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MatchVideoChunk" },
+      "description": "Chunked cross-device cloud MP4 preview segments."
     }
   }
 }

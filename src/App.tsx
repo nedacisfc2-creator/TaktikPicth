@@ -12,6 +12,7 @@ import {
   Square,
   CheckCircle2,
   X,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   auth,
@@ -29,16 +30,27 @@ import {
   loadLocalMatches,
   syncLocalMatchesToCloud,
 } from './lib/matchRepository';
-import type { MatchAnalysisRecord } from './types/tactics';
+import type { AppPublicSettings, MatchAnalysisRecord } from './types/tactics';
 import { LiveCameraStudio } from './components/LiveCameraStudio';
 import { VideoUploadAnalyzer } from './components/VideoUploadAnalyzer';
 import { MatchAnalysisReport } from './components/MatchAnalysisReport';
 import { MatchArchiveView } from './components/MatchArchiveView';
+import { AdminPanelView } from './components/AdminPanelView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { formatBytes, formatDuration } from './lib/videoUtils';
 import { AnalysisSessionProvider, useAnalysisSession } from './context/AnalysisSessionContext';
 
-type AppPage = 'home' | 'live' | 'upload' | 'archive' | 'report';
+type AppPage = 'home' | 'live' | 'upload' | 'archive' | 'report' | 'admin';
+
+const DEFAULT_PUBLIC_SETTINGS: AppPublicSettings = {
+  appName: 'TaktikPitch',
+  appTagline: 'Intelijen Pertandingan Sepak Bola & Futsal',
+  logoDataUrl: '',
+  maxUploadSizeMb: 2048,
+  liveAiIntervalSec: 7,
+  allowPublicSharing: true,
+  defaultQuality: '1080p',
+};
 
 const ActiveAnalysisStatusBar: React.FC<{
   currentPage: AppPage;
@@ -193,6 +205,7 @@ function TaktikPitchShell() {
   const pageRef = useRef<AppPage>('home');
   pageRef.current = page;
 
+  const [appSettings, setAppSettings] = useState<AppPublicSettings>(DEFAULT_PUBLIC_SETTINGS);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [matches, setMatches] = useState<MatchAnalysisRecord[]>(() => loadLocalMatches());
@@ -202,6 +215,22 @@ function TaktikPitchShell() {
   const [isSharedView, setIsSharedView] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [storageUsedBytes, setStorageUsedBytes] = useState(0);
+
+  // Load dynamic public app branding & settings configured by admin
+  useEffect(() => {
+    fetch('/api/settings/public')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: AppPublicSettings | null) => {
+        if (data && data.appName) {
+          setAppSettings(data);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    document.title = `${appSettings.appName} — ${appSettings.appTagline}`;
+  }, [appSettings.appName, appSettings.appTagline]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -228,7 +257,7 @@ function TaktikPitchShell() {
         }
       })
       .catch(() => {});
-  }, [matches.length]);
+  }, [matches.length, page]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -274,7 +303,6 @@ function TaktikPitchShell() {
   const handleAnalysisSaved = useCallback((match: MatchAnalysisRecord, isFromLive = false) => {
     setMatches((prev) => [match, ...prev.filter((m) => m.id !== match.id)]);
     const current = pageRef.current;
-    // Automatically open report if user stayed on the source page; otherwise show completion banner
     if ((isFromLive && current === 'live') || (!isFromLive && current === 'upload')) {
       setSelectedMatch(match);
       setIsSharedView(false);
@@ -308,18 +336,36 @@ function TaktikPitchShell() {
     setPage(target);
   };
 
+  const maxUploadLabel =
+    appSettings.maxUploadSizeMb >= 1024
+      ? `${(appSettings.maxUploadSizeMb / 1024).toFixed(1).replace(/\.0$/, '')} GB`
+      : `${appSettings.maxUploadSizeMb} MB`;
+
   return (
-    <AnalysisSessionProvider ownerId={user?.uid || 'local'} onAnalysisSaved={handleAnalysisSaved}>
-      <div className="min-h-screen bg-slate-950 text-slate-100 pb-20 md:pb-10">
-        {/* Top Bar Contract: Zone 1 (Wordmark) — Zone 2 (4 single-line links) — Zone 3 (1 primary action) */}
+    <AnalysisSessionProvider
+      ownerId={user?.uid || 'local'}
+      liveAiIntervalSec={appSettings.liveAiIntervalSec}
+      maxUploadSizeMb={appSettings.maxUploadSizeMb}
+      defaultQuality={appSettings.defaultQuality}
+      onAnalysisSaved={handleAnalysisSaved}
+    >
+      <div className="min-h-screen bg-slate-950 text-slate-100 pb-20 md:pb-10 flex flex-col">
+        {/* Top Bar Contract: Zone 1 (Brand Wordmark / Custom Logo) — Zone 2 (4 single-line links) — Zone 3 (1 primary action) */}
         <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur-md border-b border-slate-800/80">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
             <button
               type="button"
               onClick={() => navigateTo('home')}
-              className="text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+              className="text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-2.5"
             >
-              TaktikPitch
+              {appSettings.logoDataUrl && (
+                <img
+                  src={appSettings.logoDataUrl}
+                  alt={appSettings.appName}
+                  className="h-7 w-7 rounded-md object-contain"
+                />
+              )}
+              <span>{appSettings.appName}</span>
             </button>
 
             <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
@@ -400,14 +446,14 @@ function TaktikPitchShell() {
           </div>
         </header>
 
-        <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 space-y-6">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6 sm:pt-8 space-y-6">
           {authError && (
             <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-800 text-xs text-rose-200">
               {authError}
             </div>
           )}
 
-          {/* Persistent Background Analysis Progress Bar (shown across screens with Stop button) */}
+          {/* Persistent Background Analysis Progress Bar */}
           <ActiveAnalysisStatusBar
             currentPage={page}
             onNavigate={navigateTo}
@@ -425,7 +471,7 @@ function TaktikPitchShell() {
                 <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6">
                   <div className="space-y-4">
                     <p className="text-xs font-semibold text-emerald-400">
-                      Intelijen Pertandingan Sepak Bola & Futsal
+                      {appSettings.appTagline}
                     </p>
                     <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white text-balance leading-[1.12]">
                       Pengamatan Real-Time, Statistik Pemain & Rekomendasi Taktik Otomatis
@@ -476,12 +522,16 @@ function TaktikPitchShell() {
               <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1">
                   <p className="text-xs text-slate-400">Kapasitas Video HD</p>
-                  <p className="text-xl sm:text-2xl font-bold font-mono-tabular text-white">2 GB / File</p>
+                  <p className="text-xl sm:text-2xl font-bold font-mono-tabular text-white">
+                    {maxUploadLabel} / File
+                  </p>
                   <p className="text-xs text-slate-500">Transfer chunk kecepatan tinggi</p>
                 </div>
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1">
                   <p className="text-xs text-slate-400">Update Taktik Live</p>
-                  <p className="text-xl sm:text-2xl font-bold font-mono-tabular text-emerald-400">7 Detik</p>
+                  <p className="text-xl sm:text-2xl font-bold font-mono-tabular text-emerald-400">
+                    {appSettings.liveAiIntervalSec} Detik
+                  </p>
                   <p className="text-xs text-slate-500">Tampil langsung di kamera fullscreen</p>
                 </div>
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1">
@@ -567,7 +617,7 @@ function TaktikPitchShell() {
           )}
 
           {/* LIVE CAMERA PAGE */}
-          {page === 'live' && <LiveCameraStudio />}
+          {page === 'live' && <LiveCameraStudio brandName={appSettings.appName} />}
 
           {/* VIDEO UPLOAD ANALYZER PAGE */}
           {page === 'upload' && <VideoUploadAnalyzer />}
@@ -598,7 +648,29 @@ function TaktikPitchShell() {
               isSharedView={isSharedView}
             />
           )}
+
+          {/* ADMIN SETTINGS PANEL */}
+          {page === 'admin' && (
+            <AdminPanelView
+              currentSettings={appSettings}
+              onSettingsUpdated={(next) => setAppSettings(next)}
+              onBack={() => navigateTo('home')}
+            />
+          )}
         </main>
+
+        {/* Quiet Footer with Admin Panel Trigger */}
+        <footer className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-10 pb-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 border-t border-slate-900 mt-10">
+          <span>{appSettings.appName} · Platform Analisis Sepak Bola & Futsal</span>
+          <button
+            type="button"
+            onClick={() => navigateTo('admin')}
+            className="inline-flex items-center gap-1.5 text-slate-400 hover:text-emerald-400 transition-colors cursor-pointer"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Panel Admin</span>
+          </button>
+        </footer>
 
         {/* Mobile Bottom Tab Bar */}
         <nav

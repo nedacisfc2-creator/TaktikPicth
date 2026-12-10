@@ -104,6 +104,8 @@ export interface MatchAnalysisRecord {
   trainingProgram: TrainingDrill[];
   playerStats: PlayerMatchStat[];
   liveEvents: LiveTacticalUpdate[];
+  cloudPreviewChunks?: number;
+  cloudPreviewMimeType?: string;
   createdAtMs?: number;
 }
 
@@ -119,4 +121,29 @@ export interface RegisteredCoachEntry {
   displayName: string;
   clubName: string;
   sportFocus: 'futsal' | 'football' | 'both';
+  isDiscoverable?: boolean;
+}
+
+export interface LineupPlayer {
+  number: string;
+  name: string;
+  position: string;
+  isStarter: boolean;
+}
+
+export interface TeamLineup {
+  homeJerseyColor: string;
+  awayJerseyColor: string;
+  homePlayers: LineupPlayer[];
+  awayPlayers: LineupPlayer[];
+}
+
+export interface AppPublicSettings {
+  appName: string;
+  appTagline: string;
+  logoDataUrl: string;
+  maxUploadSizeMb: number;
+  liveAiIntervalSec: number;
+  allowPublicSharing: boolean;
+  defaultQuality: '1080p' | '720p';
 }

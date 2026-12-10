@@ -10,12 +10,50 @@ import type {
   LiveTacticalUpdate,
   MatchAnalysisRecord,
   SportType,
+  TeamLineup,
 } from '../types/tactics';
 import {
   extractVideoKeyframes,
   uploadVideoChunked,
 } from '../lib/videoUtils';
-import { saveMatchRecord } from '../lib/matchRepository';
+import { saveMatchRecord, syncCloudPreviewToMatch } from '../lib/matchRepository';
+
+const LINEUP_STORAGE_KEY = 'taktikpitch_live_lineup_v1';
+
+const DEFAULT_LINEUP: TeamLineup = {
+  homeJerseyColor: 'Hijau Emerald / Hitam',
+  awayJerseyColor: 'Biru Langit / Putih',
+  homePlayers: [
+    { number: '1', name: 'Rizky Pratama', position: 'GK', isStarter: true },
+    { number: '4', name: 'Dimas Saputra', position: 'Anchor', isStarter: true },
+    { number: '7', name: 'Fajar Ramadhan', position: 'Flank Kanan', isStarter: true },
+    { number: '10', name: 'Bagas Kurnia', position: 'Flank Kiri', isStarter: true },
+    { number: '9', name: 'Arif Hidayat', position: 'Pivot', isStarter: true },
+  ],
+  awayPlayers: [
+    { number: '12', name: 'Kiper Lawan', position: 'GK', isStarter: true },
+    { number: '5', name: 'Anchor Lawan', position: 'Anchor', isStarter: true },
+    { number: '8', name: 'Flank Lawan 8', position: 'Flank', isStarter: true },
+    { number: '11', name: 'Flank Lawan 11', position: 'Flank', isStarter: true },
+    { number: '14', name: 'Pivot Lawan 14', position: 'Pivot', isStarter: true },
+  ],
+};
+
+function loadInitialLineup(): TeamLineup {
+  try {
+    const raw = localStorage.getItem(LINEUP_STORAGE_KEY);
+    if (!raw) return DEFAULT_LINEUP;
+    const parsed = JSON.parse(raw) as Partial<TeamLineup>;
+    return {
+      homeJerseyColor: parsed.homeJerseyColor || DEFAULT_LINEUP.homeJerseyColor,
+      awayJerseyColor: parsed.awayJerseyColor || DEFAULT_LINEUP.awayJerseyColor,
+      homePlayers: Array.isArray(parsed.homePlayers) ? parsed.homePlayers : DEFAULT_LINEUP.homePlayers,
+      awayPlayers: Array.isArray(parsed.awayPlayers) ? parsed.awayPlayers : DEFAULT_LINEUP.awayPlayers,
+    };
+  } catch {
+    return DEFAULT_LINEUP;
+  }
+}
 
 interface LiveSessionState {
   sport: SportType;
@@ -23,9 +61,12 @@ interface LiveSessionState {
   awayTeam: string;
   homeScore: number;
   awayScore: number;
+  liveNotes: string;
+  teamLineup: TeamLineup;
   facingMode: 'environment' | 'user';
   quality: '1080p' | '720p';
   autoAiEnabled: boolean;
+  aiIntervalSec: number;
   isStreaming: boolean;
   isRecording: boolean;
   isAnalyzingFrame: boolean;
@@ -49,6 +90,7 @@ interface UploadSessionState {
   homeScore: number;
   awayScore: number;
   coachNotes: string;
+  maxUploadSizeMb: number;
   isProcessing: boolean;
   stageText: string;
   uploadProgress: number;
@@ -67,6 +109,8 @@ interface AnalysisSessionContextValue {
   setLiveAwayTeam: (name: string) => void;
   setLiveHomeScore: React.Dispatch<React.SetStateAction<number>>;
   setLiveAwayScore: React.Dispatch<React.SetStateAction<number>>;
+  setLiveNotes: (notes: string) => void;
+  setTeamLineup: React.Dispatch<React.SetStateAction<TeamLineup>>;
   setLiveQuality: (q: '1080p' | '720p') => void;
   setLiveAutoAiEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   startLiveSession: (targetFacing?: 'environment' | 'user') => Promise<void>;
@@ -91,16 +135,21 @@ const AnalysisSessionContext = createContext<AnalysisSessionContextValue | null>
 
 interface ProviderProps {
   ownerId: string;
+  liveAiIntervalSec?: number;
+  maxUploadSizeMb?: number;
+  defaultQuality?: '1080p' | '720p';
   onAnalysisSaved: (match: MatchAnalysisRecord, autoOpenIfOnSourcePage?: boolean) => void;
   children: React.ReactNode;
 }
 
 export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
   ownerId,
+  liveAiIntervalSec = 7,
+  maxUploadSizeMb = 2048,
+  defaultQuality = '1080p',
   onAnalysisSaved,
   children,
 }) => {
-  // Background media elements so capture stays alive across page switches
   const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -116,8 +165,10 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
   const [liveAwayTeam, setLiveAwayTeam] = useState('Tamu United');
   const [liveHomeScore, setLiveHomeScore] = useState(0);
   const [liveAwayScore, setLiveAwayScore] = useState(0);
+  const [liveNotes, setLiveNotes] = useState('');
+  const [teamLineup, setTeamLineup] = useState<TeamLineup>(() => loadInitialLineup());
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-  const [liveQuality, setLiveQuality] = useState<'1080p' | '720p'>('1080p');
+  const [liveQuality, setLiveQuality] = useState<'1080p' | '720p'>(defaultQuality);
   const [autoAiEnabled, setLiveAutoAiEnabled] = useState(true);
 
   const [isStreaming, setIsStreaming] = useState(false);
@@ -151,11 +202,26 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
 
   const [lastCompletedMatch, setLastCompletedMatch] = useState<MatchAnalysisRecord | null>(null);
 
+  // Persist lineup locally
+  useEffect(() => {
+    try {
+      localStorage.setItem(LINEUP_STORAGE_KEY, JSON.stringify(teamLineup));
+    } catch {
+      // ignore quota errors
+    }
+  }, [teamLineup]);
+
+  // Apply admin default quality when idle
+  useEffect(() => {
+    if (!isStreaming) {
+      setLiveQuality(defaultQuality);
+    }
+  }, [defaultQuality, isStreaming]);
+
   const dismissCompletedMatch = useCallback(() => {
     setLastCompletedMatch(null);
   }, []);
 
-  // Elapsed timer persists across page navigation
   useEffect(() => {
     if (!isStreaming) return;
     const timer = window.setInterval(() => {
@@ -308,6 +374,8 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
           awayTeam: liveAwayTeam,
           elapsedSeconds: elapsedSec,
           recentNotes: liveUpdates.slice(-3).map((u) => u.tacticalAlert),
+          liveCoachNotes: liveNotes,
+          teamLineup,
         }),
         signal: controller.signal,
       });
@@ -333,11 +401,12 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
     isStreaming,
     liveAwayTeam,
     liveHomeTeam,
+    liveNotes,
     liveSport,
     liveUpdates,
+    teamLineup,
   ]);
 
-  // Keep latest captureLiveFrameNow reference for background timer
   const captureRef = useRef(captureLiveFrameNow);
   useEffect(() => {
     captureRef.current = captureLiveFrameNow;
@@ -345,17 +414,18 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
 
   useEffect(() => {
     if (!isStreaming || !autoAiEnabled) return;
+    const intervalMs = Math.max(3, liveAiIntervalSec) * 1000;
     const initialTimeout = window.setTimeout(() => {
       captureRef.current();
     }, 2500);
     const interval = window.setInterval(() => {
       captureRef.current();
-    }, 7000);
+    }, intervalMs);
     return () => {
       window.clearTimeout(initialTimeout);
       window.clearInterval(interval);
     };
-  }, [isStreaming, autoAiEnabled]);
+  }, [isStreaming, autoAiEnabled, liveAiIntervalSec]);
 
   const finishAndSaveLiveMatch = useCallback(async () => {
     if (isFinalizing) return;
@@ -435,6 +505,8 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
           awayScore: liveAwayScore,
           durationSeconds: elapsedSec,
           frames: framesForAi,
+          coachNotes: liveNotes,
+          teamLineup,
           liveEvents: liveUpdates.map((u) => ({
             timestampSec: u.timestampSec,
             tacticalAlert: u.tacticalAlert,
@@ -481,8 +553,11 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
         createdAtMs: Date.now(),
       };
 
-      setFinalizeStage('Menyimpan hasil analisis otomatis...');
-      const saved = await saveMatchRecord(newMatch);
+      setFinalizeStage('Menyimpan hasil analisis & preview lintas perangkat...');
+      let saved = await saveMatchRecord(newMatch);
+      if (videoId) {
+        saved = await syncCloudPreviewToMatch(saved).catch(() => saved);
+      }
       setLastCompletedMatch(saved);
       onAnalysisSaved(saved, true);
     } catch (err) {
@@ -502,11 +577,13 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
     liveAwayTeam,
     liveHomeScore,
     liveHomeTeam,
+    liveNotes,
     liveQuality,
     liveSport,
     liveUpdates,
     onAnalysisSaved,
     ownerId,
+    teamLineup,
   ]);
 
   // Upload handlers
@@ -517,8 +594,9 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
         setUploadErrorMsg('Pilih berkas video HD yang valid (MP4, MOV, WebM, atau MKV).');
         return;
       }
-      if (file.size > 2 * 1024 * 1024 * 1024) {
-        setUploadErrorMsg('Ukuran maksimal per unggahan video adalah 2 GB.');
+      const maxBytes = maxUploadSizeMb * 1024 * 1024;
+      if (file.size > maxBytes) {
+        setUploadErrorMsg(`Ukuran maksimal per unggahan video adalah ${maxUploadSizeMb} MB.`);
         return;
       }
 
@@ -530,7 +608,7 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
         setUploadTitle(file.name.replace(/\.[^/.]+$/, '').slice(0, 100));
       }
     },
-    [previewUrl, uploadTitle]
+    [maxUploadSizeMb, previewUrl, uploadTitle]
   );
 
   const stopUploadAnalysis = useCallback(() => {
@@ -585,6 +663,7 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
           durationSeconds: extracted.durationSeconds,
           frames: extracted.frames,
           coachNotes: uploadCoachNotes,
+          teamLineup,
         }),
         signal: controller.signal,
       });
@@ -627,8 +706,11 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
         createdAtMs: Date.now(),
       };
 
-      setUploadStageText('Menyimpan hasil rekaman & laporan ke arsip pelatih...');
-      const saved = await saveMatchRecord(matchRecord);
+      setUploadStageText('Menyimpan hasil & menyinkronkan preview video ke Cloud...');
+      let saved = await saveMatchRecord(matchRecord);
+      if (uploadRes.videoId) {
+        saved = await syncCloudPreviewToMatch(saved).catch(() => saved);
+      }
       setLastCompletedMatch(saved);
       onAnalysisSaved(saved, false);
     } catch (err) {
@@ -648,6 +730,7 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
     onAnalysisSaved,
     ownerId,
     selectedFile,
+    teamLineup,
     uploadAwayScore,
     uploadAwayTeam,
     uploadCoachNotes,
@@ -665,9 +748,12 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
       awayTeam: liveAwayTeam,
       homeScore: liveHomeScore,
       awayScore: liveAwayScore,
+      liveNotes,
+      teamLineup,
       facingMode,
       quality: liveQuality,
       autoAiEnabled,
+      aiIntervalSec: liveAiIntervalSec,
       isStreaming,
       isRecording,
       isAnalyzingFrame,
@@ -690,6 +776,7 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
       homeScore: uploadHomeScore,
       awayScore: uploadAwayScore,
       coachNotes: uploadCoachNotes,
+      maxUploadSizeMb,
       isProcessing: uploadProcessing,
       stageText: uploadStageText,
       uploadProgress,
@@ -703,6 +790,8 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
     setLiveAwayTeam,
     setLiveHomeScore,
     setLiveAwayScore,
+    setLiveNotes,
+    setTeamLineup,
     setLiveQuality,
     setLiveAutoAiEnabled,
     startLiveSession,
@@ -724,7 +813,6 @@ export const AnalysisSessionProvider: React.FC<ProviderProps> = ({
 
   return (
     <AnalysisSessionContext.Provider value={value}>
-      {/* Hidden persistent capture elements so live AI scanning continues across menus */}
       <video ref={bgVideoRef} muted playsInline autoPlay className="hidden" />
       <canvas ref={bgCanvasRef} className="hidden" />
       {children}
