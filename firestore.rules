@@ -105,7 +105,7 @@ service cloud.firestore {
           'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
           'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram',
           'playerStats', 'liveEvents', 'cloudPreviewChunks', 'cloudPreviewMimeType',
-          'driveFileId', 'driveUrl', 'lastAiPrompt', 'createdAt', 'updatedAt'
+          'driveFileId', 'driveUrl', 'driveLinks', 'lastAiPrompt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && (!('sharedWithUids' in data) || isBoundedIdList(data.sharedWithUids, 25))
@@ -113,6 +113,7 @@ service cloud.firestore {
         && (!('cloudPreviewMimeType' in data) || isValidString(data.cloudPreviewMimeType, 0, 64))
         && (!('driveFileId' in data) || isValidString(data.driveFileId, 0, 128))
         && (!('driveUrl' in data) || isValidString(data.driveUrl, 0, 500))
+        && (!('driveLinks' in data) || isBoundedObjectList(data.driveLinks, 12))
         && (!('lastAiPrompt' in data) || isValidString(data.lastAiPrompt, 0, 2000))
         && data.isPublic is bool
         && isValidString(data.title, 1, 140)
@@ -241,7 +242,7 @@ service cloud.firestore {
             'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
             'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram',
             'playerStats', 'liveEvents', 'sharedWithUids', 'isPublic',
-            'cloudPreviewChunks', 'cloudPreviewMimeType', 'driveFileId', 'driveUrl',
+            'cloudPreviewChunks', 'cloudPreviewMimeType', 'driveFileId', 'driveUrl', 'driveLinks',
             'lastAiPrompt', 'updatedAt'
           ])
         );

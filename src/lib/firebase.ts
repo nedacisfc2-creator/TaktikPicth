@@ -57,11 +57,47 @@ export interface FirestoreErrorInfo {
   };
 }
 
+let writeQuotaBlocked = false;
+const quotaListeners = new Set<(blocked: boolean) => void>();
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('Quota limit exceeded') ||
+    msg.includes('Quota exceeded')
+  );
+}
+
+export function isFirestoreWriteQuotaBlocked(): boolean {
+  return writeQuotaBlocked;
+}
+
+export function markFirestoreWriteQuotaExceeded(): void {
+  if (!writeQuotaBlocked) {
+    writeQuotaBlocked = true;
+    quotaListeners.forEach((cb) => cb(true));
+  }
+}
+
+export function subscribeQuotaExceeded(cb: (blocked: boolean) => void): () => void {
+  quotaListeners.add(cb);
+  cb(writeQuotaBlocked);
+  return () => {
+    quotaListeners.delete(cb);
+  };
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isFirestoreQuotaError(error)) {
+    markFirestoreWriteQuotaExceeded();
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {

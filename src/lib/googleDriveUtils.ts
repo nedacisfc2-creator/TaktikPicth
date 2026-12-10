@@ -1,3 +1,5 @@
+import type { DriveVideoLinkItem } from '../types/tactics';
+
 export interface GoogleDriveVideoItem {
   id: string;
   name: string;
@@ -73,6 +75,36 @@ export function buildGoogleDrivePreviewUrl(fileId: string): string {
 export function buildGoogleDriveViewUrl(fileId: string): string {
   const safeId = fileId.replace(/[^a-zA-Z0-9_-]/g, '');
   return `https://drive.google.com/file/d/${encodeURIComponent(safeId)}/view`;
+}
+
+/**
+ * Extracts one or many Google Drive links/IDs from multi-line or space/comma-separated text.
+ */
+export function parseMultipleGoogleDriveLinks(
+  input: string,
+  startingIndex = 0
+): DriveVideoLinkItem[] {
+  const tokens = input
+    .split(/[\n\r,;\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const results: DriveVideoLinkItem[] = [];
+  const seen = new Set<string>();
+
+  for (const token of tokens) {
+    const fileId = parseGoogleDriveFileId(token);
+    if (!fileId || seen.has(fileId)) continue;
+    seen.add(fileId);
+    results.push({
+      fileId,
+      url: /^https?:\/\//i.test(token) ? token : buildGoogleDriveViewUrl(fileId),
+      label: `Video Drive ${startingIndex + results.length + 1}`,
+    });
+    if (results.length >= 12) break;
+  }
+
+  return results;
 }
 
 /**

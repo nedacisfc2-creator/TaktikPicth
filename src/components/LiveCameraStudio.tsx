@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ChevronUp,
   NotebookPen,
+  Sparkles,
 } from 'lucide-react';
 import { TacticalPitchSvg } from './TacticalPitchSvg';
 import { formatBytes, formatDuration } from '../lib/videoUtils';
@@ -44,6 +45,7 @@ export const LiveCameraStudio: React.FC<LiveCameraStudioProps> = ({ brandName = 
     setTeamLineup,
     setLiveQuality,
     setLiveAutoAiEnabled,
+    setLiveAutoScoreEnabled,
     startLiveSession,
     toggleLiveFacing,
     captureLiveFrameNow,
@@ -421,6 +423,15 @@ export const LiveCameraStudio: React.FC<LiveCameraStudioProps> = ({ brandName = 
                   <span className="text-xs font-semibold text-sky-300 truncate max-w-[80px] sm:max-w-[120px]">
                     {live.awayTeam}
                   </span>
+                  {live.autoScoreEnabled && (
+                    <span
+                      title="Skor otomatis dideteksi oleh AI"
+                      className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300"
+                    >
+                      <Sparkles className="w-2.5 h-2.5" />
+                      AI
+                    </span>
+                  )}
                 </div>
 
                 {/* Camera Action Buttons */}
@@ -483,6 +494,20 @@ export const LiveCameraStudio: React.FC<LiveCameraStudioProps> = ({ brandName = 
                       <span className="text-slate-300 font-mono-tabular">
                         Penguasaan {live.latestUpdate?.possessionEstimateHome ?? 50}%
                       </span>
+                      {live.autoScoreEnabled &&
+                        live.latestUpdate?.goalDetectedTeam &&
+                        live.latestUpdate.goalDetectedTeam !== 'none' && (
+                          <>
+                            <span className="text-slate-600">·</span>
+                            <span className="text-amber-300 font-semibold inline-flex items-center gap-1">
+                              <Sparkles className="w-3 h-3" />
+                              Gol AI:{' '}
+                              {live.latestUpdate.goalDetectedTeam === 'home'
+                                ? live.homeTeam
+                                : live.awayTeam}
+                            </span>
+                          </>
+                        )}
                       {live.isAnalyzingFrame && (
                         <>
                           <span className="text-slate-600">·</span>
@@ -540,19 +565,33 @@ export const LiveCameraStudio: React.FC<LiveCameraStudioProps> = ({ brandName = 
         {/* Side Live Tactical Radar & Timeline */}
         <div className="xl:col-span-4 space-y-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-100">Radar Pergerakan Pemain Live</h3>
-              <button
-                type="button"
-                onClick={() => setLiveAutoAiEnabled((v) => !v)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                  live.autoAiEnabled
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {live.autoAiEnabled ? `Auto AI: Aktif (${live.aiIntervalSec}d)` : 'Auto AI: Jeda'}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setLiveAutoScoreEnabled((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center gap-1 cursor-pointer ${
+                    live.autoScoreEnabled
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  {live.autoScoreEnabled ? 'Skor AI: Aktif' : 'Skor AI: Manual'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLiveAutoAiEnabled((v) => !v)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    live.autoAiEnabled
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {live.autoAiEnabled ? `Auto AI: Aktif (${live.aiIntervalSec}d)` : 'Auto AI: Jeda'}
+                </button>
+              </div>
             </div>
 
             <TacticalPitchSvg

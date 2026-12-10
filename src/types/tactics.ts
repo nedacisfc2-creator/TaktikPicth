@@ -24,6 +24,9 @@ export interface LiveTacticalUpdate {
   momentum: 'home' | 'away' | 'balanced';
   keyObservation: string;
   recommendedAction: string;
+  detectedScoreHome?: number;
+  detectedScoreAway?: number;
+  goalDetectedTeam?: 'home' | 'away' | 'none';
   playerMovements: PlayerMovementVector[];
 }
 
@@ -75,6 +78,12 @@ export interface PlayerMatchStat {
   pitchY: number;
 }
 
+export interface DriveVideoLinkItem {
+  fileId: string;
+  url: string;
+  label?: string;
+}
+
 export interface MatchAnalysisRecord {
   id: string;
   ownerId: string;
@@ -108,6 +117,7 @@ export interface MatchAnalysisRecord {
   cloudPreviewMimeType?: string;
   driveFileId?: string;
   driveUrl?: string;
+  driveLinks?: DriveVideoLinkItem[];
   lastAiPrompt?: string;
   createdAtMs?: number;
 }

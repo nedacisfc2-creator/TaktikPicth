@@ -12,9 +12,15 @@ import {
   Search,
   RefreshCw,
   HardDrive,
+  Plus,
+  Trash2,
+  Sparkles,
 } from 'lucide-react';
 import { formatBytes } from '../lib/videoUtils';
-import { buildGoogleDriveViewUrl } from '../lib/googleDriveUtils';
+import {
+  buildGoogleDriveViewUrl,
+  parseMultipleGoogleDriveLinks,
+} from '../lib/googleDriveUtils';
 import { useAnalysisSession } from '../context/AnalysisSessionContext';
 
 export const VideoUploadAnalyzer: React.FC = () => {
@@ -22,6 +28,11 @@ export const VideoUploadAnalyzer: React.FC = () => {
     upload,
     setUploadInputMode,
     setDriveUrlInput,
+    addDriveLinksFromInput,
+    selectActiveDriveLink,
+    removeDriveLink,
+    updateDriveLinkLabel,
+    clearAllDriveLinks,
     selectDriveVideoItem,
     connectGoogleDrive,
     refreshGoogleDriveVideos,
@@ -29,6 +40,7 @@ export const VideoUploadAnalyzer: React.FC = () => {
     setUploadTitle,
     setUploadHomeTeam,
     setUploadAwayTeam,
+    setUploadAutoDetectScore,
     setUploadHomeScore,
     setUploadAwayScore,
     setUploadCoachNotes,
@@ -46,8 +58,11 @@ export const VideoUploadAnalyzer: React.FC = () => {
     await startUploadAnalysis();
   };
 
+  const detectedInputLinks = parseMultipleGoogleDriveLinks(upload.driveUrlInput);
   const canStartAnalysis =
-    upload.inputMode === 'drive' ? Boolean(upload.driveFileId) : Boolean(upload.selectedFile);
+    upload.inputMode === 'drive'
+      ? upload.driveLinks.length > 0 || Boolean(upload.driveFileId) || detectedInputLinks.length > 0
+      : Boolean(upload.selectedFile);
 
   return (
     <form onSubmit={handleAnalyzeSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -164,60 +179,173 @@ export const VideoUploadAnalyzer: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Google Drive URL Input + Live Inline Preview */}
+            {/* Multi-Link Google Drive URL Input + Queue + Live Inline Preview */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
               <div className="p-4 sm:p-5 border-b border-slate-800 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor="gdrive-url-input" className="text-xs font-semibold text-slate-200 flex items-center gap-2">
                     <HardDrive className="w-4 h-4 text-emerald-400" />
-                    Tautan Video Google Drive
+                    Tautan Video Google Drive (Bisa Beberapa Link)
                   </label>
-                  {upload.driveFileId && (
-                    <a
-                      href={buildGoogleDriveViewUrl(upload.driveFileId)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
-                    >
-                      Buka di Drive <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
+                  <div className="flex items-center gap-3">
+                    {upload.driveLinks.length > 0 && (
+                      <span className="text-[11px] font-mono-tabular text-emerald-400">
+                        {upload.driveLinks.length} video ditautkan
+                      </span>
+                    )}
+                    {upload.driveFileId && (
+                      <a
+                        href={buildGoogleDriveViewUrl(upload.driveFileId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
+                      >
+                        Buka di Drive <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
+                <div className="space-y-2">
+                  <textarea
                     id="gdrive-url-input"
-                    type="text"
+                    rows={2}
                     disabled={upload.isProcessing}
                     value={upload.driveUrlInput}
                     onChange={(e) => setDriveUrlInput(e.target.value)}
-                    placeholder="Tempel link Google Drive (contoh: https://drive.google.com/file/d/.../view)"
-                    className="flex-1 h-11 px-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+                    placeholder="Tempel 1 atau beberapa link Google Drive (pisahkan tiap link dengan baris baru), lalu klik Tambah Link"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 resize-y"
                   />
-                  {upload.driveUrlInput && (
-                    <button
-                      type="button"
-                      disabled={upload.isProcessing}
-                      onClick={() => setDriveUrlInput('')}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 cursor-pointer shrink-0"
-                    >
-                      Hapus Link
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs">
+                      {upload.driveUrlInput.trim() ? (
+                        detectedInputLinks.length > 0 ? (
+                          <span className="text-emerald-400">
+                            {detectedInputLinks.length} tautan Google Drive valid siap ditambahkan.
+                          </span>
+                        ) : (
+                          <span className="text-amber-400">
+                            Format tautan Google Drive belum dikenali (gunakan link drive.google.com/file/d/...).
+                          </span>
+                        )
+                      ) : (
+                        <span className="text-slate-400">
+                          Cocok untuk Babak 1 + Babak 2 atau rekaman dari beberapa sudut kamera.
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {upload.driveLinks.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={upload.isProcessing}
+                          onClick={() => clearAllDriveLinks()}
+                          className="min-h-[38px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 cursor-pointer"
+                        >
+                          Kosongkan
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={upload.isProcessing || detectedInputLinks.length === 0}
+                        onClick={() => addDriveLinksFromInput()}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Tambah Link {detectedInputLinks.length > 1 ? `(${detectedInputLinks.length})` : ''}
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
-                {upload.driveUrlInput.trim() && (
-                  <p className={`text-xs ${upload.driveFileId ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {upload.driveFileId
-                      ? `Tautan valid · ID File: ${upload.driveFileId}${upload.driveFileName ? ` (${upload.driveFileName})` : ''}`
-                      : 'Format tautan Google Drive belum dikenali. Gunakan tautan berbagi dari drive.google.com/file/d/...'}
-                  </p>
+                {/* Queued Multiple Google Drive Links */}
+                {upload.driveLinks.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-800">
+                    <p className="text-[11px] font-semibold text-slate-400">
+                      Daftar Tautan Google Drive ({upload.driveLinks.length}/12) — klik untuk preview:
+                    </p>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {upload.driveLinks.map((link, idx) => {
+                        const isActive = upload.driveFileId === link.fileId;
+                        return (
+                          <div
+                            key={link.fileId}
+                            className={`flex flex-wrap sm:flex-nowrap items-center gap-2 p-2 rounded-xl border transition-colors ${
+                              isActive
+                                ? 'bg-emerald-500/10 border-emerald-500/60'
+                                : 'bg-slate-950 border-slate-800'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={upload.isProcessing}
+                              onClick={() => selectActiveDriveLink(link.fileId)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer ${
+                                isActive
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                              }`}
+                            >
+                              {isActive ? `Preview #${idx + 1}` : `Pilih #${idx + 1}`}
+                            </button>
+                            <input
+                              type="text"
+                              disabled={upload.isProcessing}
+                              value={link.label || ''}
+                              onChange={(e) => updateDriveLinkLabel(link.fileId, e.target.value)}
+                              placeholder={`Label video ${idx + 1} (mis. Babak 1)`}
+                              className="flex-1 min-w-[120px] h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                            />
+                            <a
+                              href={link.url || buildGoogleDriveViewUrl(link.fileId)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-400 shrink-0"
+                              title="Buka di Google Drive"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                            <button
+                              type="button"
+                              disabled={upload.isProcessing}
+                              onClick={() => removeDriveLink(link.fileId)}
+                              aria-label="Hapus tautan"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
 
               {/* Inline Google Drive Video Preview Player */}
               {upload.drivePreviewUrl ? (
                 <div>
+                  {upload.driveLinks.length > 1 && (
+                    <div className="px-4 py-2 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center gap-1.5">
+                      {upload.driveLinks.map((link, idx) => {
+                        const isActive = upload.driveFileId === link.fileId;
+                        return (
+                          <button
+                            key={link.fileId}
+                            type="button"
+                            onClick={() => selectActiveDriveLink(link.fileId)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                              isActive
+                                ? 'bg-emerald-500 text-slate-950 font-bold'
+                                : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
+                            }`}
+                          >
+                            {link.label || `Video ${idx + 1}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   <iframe
                     key={upload.drivePreviewUrl}
                     src={upload.drivePreviewUrl}
@@ -227,8 +355,14 @@ export const VideoUploadAnalyzer: React.FC = () => {
                     className="w-full aspect-video bg-slate-950 border-0"
                   />
                   <div className="px-4 py-3 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-                    <span>Preview video Google Drive aktif langsung di aplikasi.</span>
-                    <span className="text-emerald-400 font-medium">Siap Dianalisis AI</span>
+                    <span>
+                      Preview aktif: <strong className="text-slate-200">{upload.driveFileName || 'Video Google Drive'}</strong>
+                    </span>
+                    <span className="text-emerald-400 font-medium">
+                      {upload.driveLinks.length > 1
+                        ? `${upload.driveLinks.length} Video Siap Dianalisis AI`
+                        : 'Siap Dianalisis AI'}
+                    </span>
                   </div>
                 </div>
               ) : (
@@ -238,7 +372,7 @@ export const VideoUploadAnalyzer: React.FC = () => {
                     Preview Video Google Drive
                   </p>
                   <p className="text-xs text-slate-400 max-w-md">
-                    Tempel tautan video Google Drive di atas atau pilih video dari akun Google Drive Anda di bawah untuk melihat preview langsung dan menjalankan analisis AI.
+                    Tempel satu atau beberapa tautan video Google Drive di atas, atau pilih beberapa video dari akun Google Drive Anda di bawah untuk melihat preview langsung dan menjalankan analisis AI gabungan.
                   </p>
                 </div>
               )}
@@ -365,7 +499,8 @@ export const VideoUploadAnalyzer: React.FC = () => {
                   ) : (
                     <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
                       {upload.driveVideos.map((item) => {
-                        const isSelected = upload.driveFileId === item.id;
+                        const inQueue = upload.driveLinks.some((l) => l.fileId === item.id);
+                        const isActive = upload.driveFileId === item.id;
                         return (
                           <button
                             key={item.id}
@@ -373,9 +508,11 @@ export const VideoUploadAnalyzer: React.FC = () => {
                             disabled={upload.isProcessing}
                             onClick={() => selectDriveVideoItem(item)}
                             className={`w-full text-left p-2.5 rounded-xl border transition-colors flex items-center justify-between gap-3 cursor-pointer ${
-                              isSelected
+                              isActive
                                 ? 'bg-emerald-500/10 border-emerald-500/60'
-                                : 'bg-slate-950 hover:bg-slate-800/80 border-slate-800'
+                                : inQueue
+                                  ? 'bg-emerald-950/30 border-emerald-700/40'
+                                  : 'bg-slate-950 hover:bg-slate-800/80 border-slate-800'
                             }`}
                           >
                             <div className="min-w-0">
@@ -387,12 +524,14 @@ export const VideoUploadAnalyzer: React.FC = () => {
                             </div>
                             <span
                               className={`text-[11px] font-semibold px-2.5 py-1 rounded-md shrink-0 ${
-                                isSelected
+                                isActive
                                   ? 'bg-emerald-500 text-slate-950'
-                                  : 'bg-slate-800 text-slate-200'
+                                  : inQueue
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-slate-800 text-slate-200'
                               }`}
                             >
-                              {isSelected ? 'Dipilih' : 'Preview'}
+                              {isActive ? 'Dipreview' : inQueue ? 'Ditambahkan' : '+ Tambah'}
                             </span>
                           </button>
                         );
@@ -548,37 +687,90 @@ export const VideoUploadAnalyzer: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="upload-home-score" className="block text-xs font-medium text-slate-400 mb-1.5">
-              Skor {upload.homeTeam || 'Home'}
-            </label>
-            <input
-              id="upload-home-score"
-              type="number"
-              min={0}
-              max={99}
-              disabled={upload.isProcessing}
-              value={upload.homeScore}
-              onChange={(e) => setUploadHomeScore(Number(e.target.value) || 0)}
-              className="w-full h-11 px-3.5 rounded-xl bg-slate-950 border border-slate-800 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-emerald-500"
-            />
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-medium text-slate-400">Skor Pertandingan</label>
+            <div className="inline-flex p-0.5 rounded-lg bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                disabled={upload.isProcessing}
+                onClick={() => setUploadAutoDetectScore(true)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  upload.autoDetectScore
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                Otomatis AI
+              </button>
+              <button
+                type="button"
+                disabled={upload.isProcessing}
+                onClick={() => setUploadAutoDetectScore(false)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  !upload.autoDetectScore
+                    ? 'bg-slate-800 text-slate-100'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Manual
+              </button>
+            </div>
           </div>
-          <div>
-            <label htmlFor="upload-away-score" className="block text-xs font-medium text-slate-400 mb-1.5">
-              Skor {upload.awayTeam || 'Away'}
-            </label>
-            <input
-              id="upload-away-score"
-              type="number"
-              min={0}
-              max={99}
-              disabled={upload.isProcessing}
-              value={upload.awayScore}
-              onChange={(e) => setUploadAwayScore(Number(e.target.value) || 0)}
-              className="w-full h-11 px-3.5 rounded-xl bg-slate-950 border border-slate-800 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-emerald-500"
-            />
-          </div>
+
+          {upload.autoDetectScore ? (
+            <div className="rounded-xl bg-slate-950 border border-emerald-500/30 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-emerald-300 inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Skor Otomatis Dideteksi AI dari Video
+                </span>
+                {upload.scoreDetectionNote && (
+                  <span className="font-mono-tabular text-xs font-bold text-white bg-slate-900 border border-slate-700 px-2 py-0.5 rounded-md">
+                    {upload.homeScore} : {upload.awayScore}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                {upload.scoreDetectionNote ||
+                  'AI akan membaca papan skor di layar serta momen gol/selebrasi di dalam video secara otomatis saat analisis berjalan.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="upload-home-score" className="block text-xs font-medium text-slate-400 mb-1.5">
+                  Skor {upload.homeTeam || 'Home'}
+                </label>
+                <input
+                  id="upload-home-score"
+                  type="number"
+                  min={0}
+                  max={99}
+                  disabled={upload.isProcessing}
+                  value={upload.homeScore}
+                  onChange={(e) => setUploadHomeScore(Number(e.target.value) || 0)}
+                  className="w-full h-11 px-3.5 rounded-xl bg-slate-950 border border-slate-800 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label htmlFor="upload-away-score" className="block text-xs font-medium text-slate-400 mb-1.5">
+                  Skor {upload.awayTeam || 'Away'}
+                </label>
+                <input
+                  id="upload-away-score"
+                  type="number"
+                  min={0}
+                  max={99}
+                  disabled={upload.isProcessing}
+                  value={upload.awayScore}
+                  onChange={(e) => setUploadAwayScore(Number(e.target.value) || 0)}
+                  className="w-full h-11 px-3.5 rounded-xl bg-slate-950 border border-slate-800 text-sm font-mono-tabular text-slate-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div>

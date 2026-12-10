@@ -12,14 +12,24 @@ import {
   serverTimestamp,
   Timestamp,
 } from 'firebase/firestore';
-import { db, auth, handleFirestoreError, OperationType } from './firebase';
+import {
+  db,
+  auth,
+  handleFirestoreError,
+  OperationType,
+  isFirestoreQuotaError,
+  isFirestoreWriteQuotaBlocked,
+  markFirestoreWriteQuotaExceeded,
+} from './firebase';
 import type {
+  DriveVideoLinkItem,
   MatchAnalysisRecord,
   CoachProfile,
   RegisteredCoachEntry,
 } from '../types/tactics';
 
 const LOCAL_STORAGE_KEY = 'taktikpitch_local_matches_v1';
+const ensuredProfileUids = new Set<string>();
 
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `match_${Date.now()}`;
@@ -49,8 +59,19 @@ export async function ensureCoachProfile(
   email?: string | null
 ): Promise<CoachProfile> {
   const safeUid = sanitizeId(userId);
+  const fallbackProfile: CoachProfile = {
+    uid: safeUid,
+    displayName: clampString(displayName || 'Pelatih', 100),
+    clubName: '',
+    sportFocus: 'both',
+  };
+
+  if (ensuredProfileUids.has(safeUid) || isFirestoreWriteQuotaBlocked()) {
+    return fallbackProfile;
+  }
+
   const ref = doc(db, 'users', safeUid);
-  let profile: CoachProfile;
+  let profile: CoachProfile = fallbackProfile;
 
   try {
     const snap = await getDoc(ref);
@@ -62,7 +83,7 @@ export async function ensureCoachProfile(
         clubName: String(d.clubName || ''),
         sportFocus: (d.sportFocus as CoachProfile['sportFocus']) || 'both',
       };
-    } else {
+    } else if (!isFirestoreWriteQuotaBlocked()) {
       const payload = {
         uid: safeUid,
         displayName: clampString(displayName || 'Pelatih', 100),
@@ -80,40 +101,61 @@ export async function ensureCoachProfile(
       };
     }
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreWriteQuotaExceeded();
+      return profile;
+    }
     handleFirestoreError(err, OperationType.WRITE, `users/${safeUid}`);
   }
 
-  // Register non-PII coach directory card for sharing within TaktikPitch
-  const dirRef = doc(db, 'coachDirectory', safeUid);
-  try {
-    await setDoc(dirRef, {
-      uid: safeUid,
-      displayName: clampString(profile.displayName || 'Pelatih', 100),
-      clubName: clampString(profile.clubName || '', 100),
-      sportFocus: profile.sportFocus,
-      isDiscoverable: true,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `coachDirectory/${safeUid}`);
+  // Register non-PII coach directory card ONLY if missing (avoid redundant writes on every reload)
+  if (!isFirestoreWriteQuotaBlocked()) {
+    const dirRef = doc(db, 'coachDirectory', safeUid);
+    try {
+      const dirSnap = await getDoc(dirRef);
+      if (!dirSnap.exists()) {
+        await setDoc(dirRef, {
+          uid: safeUid,
+          displayName: clampString(profile.displayName || 'Pelatih', 100),
+          clubName: clampString(profile.clubName || '', 100),
+          sportFocus: profile.sportFocus,
+          isDiscoverable: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreWriteQuotaExceeded();
+        return profile;
+      }
+      handleFirestoreError(err, OperationType.WRITE, `coachDirectory/${safeUid}`);
+    }
   }
 
-  // Register SHA-256 email lookup index without storing raw email
-  if (email && email.includes('@')) {
+  // Register SHA-256 email lookup index ONLY if missing
+  if (email && email.includes('@') && !isFirestoreWriteQuotaBlocked()) {
     const emailHash = await hashEmailSha256(email);
     const idxRef = doc(db, 'coachEmailIndex', emailHash);
     try {
-      await setDoc(idxRef, {
-        uid: safeUid,
-        displayName: clampString(profile.displayName || 'Pelatih', 100),
-        clubName: clampString(profile.clubName || '', 100),
-        updatedAt: serverTimestamp(),
-      });
+      const idxSnap = await getDoc(idxRef);
+      if (!idxSnap.exists()) {
+        await setDoc(idxRef, {
+          uid: safeUid,
+          displayName: clampString(profile.displayName || 'Pelatih', 100),
+          clubName: clampString(profile.clubName || '', 100),
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreWriteQuotaExceeded();
+        return profile;
+      }
       handleFirestoreError(err, OperationType.WRITE, `coachEmailIndex/${emailHash}`);
     }
   }
 
+  ensuredProfileUids.add(safeUid);
   return profile;
 }
 
@@ -223,18 +265,44 @@ function sanitizeIdList(arr: string[] | undefined, maxItems = 25): string[] {
   return Array.from(unique);
 }
 
+function sanitizeDriveLinks(
+  links: DriveVideoLinkItem[] | undefined,
+  fallbackId?: string,
+  fallbackUrl?: string
+): DriveVideoLinkItem[] {
+  const out: DriveVideoLinkItem[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(links)) {
+    for (const item of links) {
+      const fileId = String(item?.fileId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+      if (!fileId || seen.has(fileId)) continue;
+      seen.add(fileId);
+      const url = clampString(
+        item?.url || `https://drive.google.com/file/d/${fileId}/view`,
+        500
+      );
+      const label = clampString(item?.label || `Video Drive ${out.length + 1}`, 80);
+      out.push({ fileId, url, label });
+      if (out.length >= 12) break;
+    }
+  }
+  const fbId = String(fallbackId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (out.length === 0 && fbId) {
+    out.push({
+      fileId: fbId,
+      url: clampString(fallbackUrl || `https://drive.google.com/file/d/${fbId}/view`, 500),
+      label: 'Video Google Drive 1',
+    });
+  }
+  return out;
+}
+
 function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, isCreate: boolean) {
   const base = {
     isPublic: Boolean(match.isPublic),
     sharedWithUids: sanitizeIdList(match.sharedWithUids, 25),
     title: clampString(match.title || `${match.homeTeam} vs ${match.awayTeam}`, 140),
     sport: match.sport === 'football' ? 'football' : 'futsal',
-    sourceType:
-      match.sourceType === 'live'
-        ? 'live'
-        : match.sourceType === 'drive'
-          ? 'drive'
-          : 'upload',
     homeTeam: clampString(match.homeTeam || 'Tim Home', 80),
     awayTeam: clampString(match.awayTeam || 'Tim Away', 80),
     homeScore: Math.max(0, Math.min(99, Math.round(Number(match.homeScore) || 0))),
@@ -258,8 +326,15 @@ function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, is
     liveEvents: sanitizeRecordArray(match.liveEvents, 50),
     cloudPreviewChunks: Math.max(0, Math.min(24, Math.round(Number(match.cloudPreviewChunks) || 0))),
     cloudPreviewMimeType: clampString(match.cloudPreviewMimeType || 'video/mp4', 64),
-    driveFileId: clampString(match.driveFileId || '', 128),
-    driveUrl: clampString(match.driveUrl || '', 500),
+    driveLinks: sanitizeDriveLinks(match.driveLinks, match.driveFileId, match.driveUrl),
+    driveFileId: clampString(
+      (match.driveLinks?.[0]?.fileId || match.driveFileId || ''),
+      128
+    ),
+    driveUrl: clampString(
+      (match.driveLinks?.[0]?.url || match.driveUrl || ''),
+      500
+    ),
     lastAiPrompt: clampString(match.lastAiPrompt || '', 2000),
     updatedAt: serverTimestamp(),
   };
@@ -267,6 +342,12 @@ function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, is
   if (isCreate) {
     return {
       ...base,
+      sourceType:
+        match.sourceType === 'live'
+          ? 'live'
+          : match.sourceType === 'drive'
+            ? 'drive'
+            : 'upload',
       ownerId: sanitizeId(ownerId),
       createdAt: serverTimestamp(),
     };
@@ -278,7 +359,7 @@ export async function saveMatchRecord(match: MatchAnalysisRecord): Promise<Match
   saveLocalMatch(match);
 
   const user = auth.currentUser;
-  if (!user) {
+  if (!user || isFirestoreWriteQuotaBlocked()) {
     return match;
   }
 
@@ -287,7 +368,11 @@ export async function saveMatchRecord(match: MatchAnalysisRecord): Promise<Match
 
   try {
     const existing = await getDoc(docRef);
-    if (existing.exists() && existing.data()?.ownerId === user.uid) {
+    if (existing.exists()) {
+      const existingOwner = existing.data()?.ownerId;
+      if (existingOwner !== user.uid) {
+        throw new Error('Laporan ini dimiliki oleh akun lain sehingga tidak dapat diubah.');
+      }
       const payload = toFirestoreMatchPayload(match, user.uid, false);
       await updateDoc(docRef, payload);
     } else {
@@ -298,17 +383,30 @@ export async function saveMatchRecord(match: MatchAnalysisRecord): Promise<Match
     saveLocalMatch(synced);
     return synced;
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreWriteQuotaExceeded();
+      return match;
+    }
+    if (err instanceof Error && err.message.includes('dimiliki oleh akun lain')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `matches/${safeId}`);
   }
 }
 
 export async function syncLocalMatchesToCloud(userId: string): Promise<void> {
+  if (isFirestoreWriteQuotaBlocked()) return;
   const local = loadLocalMatches();
   const unsynced = local.filter((m) => !m.ownerId || m.ownerId === 'local');
   for (const item of unsynced) {
+    if (isFirestoreWriteQuotaBlocked()) break;
     try {
       await saveMatchRecord({ ...item, ownerId: userId });
-    } catch {
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreWriteQuotaExceeded();
+        break;
+      }
       // Skip individual sync errors
     }
   }
@@ -319,15 +417,34 @@ export async function toggleMatchPublicShare(matchId: string, isPublic: boolean)
   const updatedLocal = local.map((m) => (m.id === matchId ? { ...m, isPublic } : m));
   localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updatedLocal));
 
-  if (!auth.currentUser) return;
+  const user = auth.currentUser;
+  if (!user || isFirestoreWriteQuotaBlocked()) return;
   const safeId = sanitizeId(matchId);
   const docRef = doc(db, 'matches', safeId);
   try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
+      const localMatch = updatedLocal.find((m) => sanitizeId(m.id) === safeId);
+      if (localMatch) {
+        await saveMatchRecord({ ...localMatch, isPublic });
+      }
+      return;
+    }
+    if (snap.data()?.ownerId !== user.uid) {
+      throw new Error('Hanya pemilik laporan yang dapat mengubah pengaturan tautan publik.');
+    }
     await updateDoc(docRef, {
       isPublic,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreWriteQuotaExceeded();
+      throw new Error('Kuota tulis harian gratis Firestore tercapai; perubahan disimpan di perangkat.');
+    }
+    if (err instanceof Error && err.message.includes('Hanya pemilik laporan')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `matches/${safeId}`);
   }
 }
@@ -341,7 +458,7 @@ export async function updateMatchSharedWithUids(
   saveLocalMatch(updatedLocalMatch);
 
   const user = auth.currentUser;
-  if (!user) return updatedLocalMatch;
+  if (!user || isFirestoreWriteQuotaBlocked()) return updatedLocalMatch;
 
   const safeId = sanitizeId(match.id);
   const docRef = doc(db, 'matches', safeId);
@@ -351,12 +468,22 @@ export async function updateMatchSharedWithUids(
       const created = await saveMatchRecord(updatedLocalMatch);
       return created;
     }
+    if (snap.data()?.ownerId !== user.uid) {
+      throw new Error('Hanya pemilik laporan yang dapat mengatur daftar akses akun.');
+    }
     await updateDoc(docRef, {
       sharedWithUids: cleanUids,
       updatedAt: serverTimestamp(),
     });
     return { ...updatedLocalMatch, ownerId: user.uid };
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreWriteQuotaExceeded();
+      throw new Error('Kuota tulis harian gratis Firestore tercapai; akses Cloud belum dapat diperbarui hari ini.');
+    }
+    if (err instanceof Error && err.message.includes('Hanya pemilik laporan')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `matches/${safeId}`);
   }
 }
@@ -365,11 +492,15 @@ export async function deleteMatchRecord(matchId: string): Promise<void> {
   const local = loadLocalMatches().filter((m) => m.id !== matchId);
   localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(local));
 
-  if (!auth.currentUser) return;
+  if (!auth.currentUser || isFirestoreWriteQuotaBlocked()) return;
   const safeId = sanitizeId(matchId);
   try {
     await deleteDoc(doc(db, 'matches', safeId));
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreWriteQuotaExceeded();
+      return;
+    }
     handleFirestoreError(err, OperationType.DELETE, `matches/${safeId}`);
   }
 }
@@ -424,6 +555,11 @@ function docToMatchRecord(id: string, d: Record<string, unknown>): MatchAnalysis
     cloudPreviewMimeType: String(d.cloudPreviewMimeType || 'video/mp4'),
     driveFileId: String(d.driveFileId || ''),
     driveUrl: String(d.driveUrl || ''),
+    driveLinks: sanitizeDriveLinks(
+      Array.isArray(d.driveLinks) ? (d.driveLinks as DriveVideoLinkItem[]) : undefined,
+      String(d.driveFileId || ''),
+      String(d.driveUrl || '')
+    ),
     lastAiPrompt: String(d.lastAiPrompt || ''),
     createdAtMs: created,
   };
@@ -450,71 +586,14 @@ function base64ToUint8(b64: string): Uint8Array {
 }
 
 /**
- * Generates and uploads a compact universal MP4 preview into Firestore subcollection
- * so the match video plays seamlessly on any device, browser, or shared URL.
+ * Cross-device video streaming is served directly via `/api/videos/:videoId/stream`
+ * and `/api/videos/:videoId/cloud-preview` on the app server rather than storing
+ * large Base64 chunks inside Firestore (which exhausts daily write unit quotas).
  */
 export async function syncCloudPreviewToMatch(
   match: MatchAnalysisRecord
 ): Promise<MatchAnalysisRecord> {
-  const user = auth.currentUser;
-  if (!user || !match.videoId) return match;
-
-  const safeId = sanitizeId(match.id);
-  const previewRes = await fetch(`/api/videos/${encodeURIComponent(match.videoId)}/cloud-preview`);
-  if (!previewRes.ok) {
-    throw new Error('Gagal menyiapkan salinan video preview di server.');
-  }
-
-  const buffer = await previewRes.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  if (bytes.length === 0) {
-    throw new Error('File preview video kosong.');
-  }
-
-  // Ensure match document exists on Firestore before attaching chunks
-  const matchRef = doc(db, 'matches', safeId);
-  const existing = await getDoc(matchRef);
-  if (!existing.exists()) {
-    await saveMatchRecord(match);
-  }
-
-  const chunkByteSize = 550_000; // ~735KB base64 per doc, safely under 1MB Firestore limit
-  const totalChunks = Math.min(20, Math.ceil(bytes.length / chunkByteSize));
-
-  for (let i = 0; i < totalChunks; i++) {
-    const start = i * chunkByteSize;
-    const end = Math.min(bytes.length, start + chunkByteSize);
-    const b64 = uint8ToBase64(bytes.subarray(start, end));
-    const chunkRef = doc(db, 'matches', safeId, 'videoChunks', `chunk_${String(i).padStart(2, '0')}`);
-    try {
-      await setDoc(chunkRef, {
-        index: i,
-        data: b64,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `matches/${safeId}/videoChunks/chunk_${i}`);
-    }
-  }
-
-  try {
-    await updateDoc(matchRef, {
-      cloudPreviewChunks: totalChunks,
-      cloudPreviewMimeType: 'video/mp4',
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `matches/${safeId}`);
-  }
-
-  const updated: MatchAnalysisRecord = {
-    ...match,
-    ownerId: user.uid,
-    cloudPreviewChunks: totalChunks,
-    cloudPreviewMimeType: 'video/mp4',
-  };
-  saveLocalMatch(updated);
-  return updated;
+  return match;
 }
 
 /**

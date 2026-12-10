@@ -250,6 +250,10 @@
           "description": "Original Google Drive link for inline preview.",
           "maxLength": 500
         },
+        "driveLinks": {
+          "type": "array",
+          "description": "Multiple linked Google Drive videos (fileId, url, label) for multi-part or multi-angle match preview."
+        },
         "lastAiPrompt": {
           "type": "string",
           "description": "Custom coach prompt used to refine the match analysis.",

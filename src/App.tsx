@@ -19,6 +19,7 @@ import {
   onAuthStateChanged,
   signInCoachWithGoogle,
   signOutCoach,
+  subscribeQuotaExceeded,
   type User,
 } from './lib/firebase';
 import {
@@ -214,7 +215,12 @@ function TaktikPitchShell() {
   const [selectedMatch, setSelectedMatch] = useState<MatchAnalysisRecord | null>(null);
   const [isSharedView, setIsSharedView] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [storageUsedBytes, setStorageUsedBytes] = useState(0);
+
+  useEffect(() => {
+    return subscribeQuotaExceeded(setQuotaExceeded);
+  }, []);
 
   // Load dynamic public app branding & settings configured by admin
   useEffect(() => {
@@ -450,6 +456,35 @@ function TaktikPitchShell() {
           {authError && (
             <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-800 text-xs text-rose-200">
               {authError}
+            </div>
+          )}
+
+          {quotaExceeded && (
+            <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-700/60 text-xs text-amber-100 space-y-1.5">
+              <p className="font-semibold text-amber-300">
+                Batas kuota tulis harian gratis Firestore telah tercapai — hasil analisis tetap aman tersimpan di perangkat ini.
+              </p>
+              <p className="text-amber-200/90 leading-relaxed">
+                Kuota gratis direset setiap hari pada tengah malam waktu Pasifik (Midnight PT). Anda dapat melihat detail kuota Spark/Enterprise di{' '}
+                <a
+                  href="https://firebase.google.com/pricing#cloud-firestore"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-semibold text-amber-200 hover:text-white"
+                >
+                  Firebase Pricing
+                </a>{' '}
+                atau membuka{' '}
+                <a
+                  href="https://console.firebase.google.com/project/gen-lang-client-0505309016/firestore/databases/ai-studio-eb8af594-ff95-4dad-a0b1-50f1e1006c3d/data?openUpgradeDialog=true"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-semibold text-amber-200 hover:text-white"
+                >
+                  Konsol Firestore Database
+                </a>
+                .
+              </p>
             </div>
           )}
 

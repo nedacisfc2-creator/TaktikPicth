@@ -1318,6 +1318,8 @@ app.post('/api/ai/analyze-live-frame', async (req: Request, res: Response) => {
       sport,
       homeTeam,
       awayTeam,
+      homeScore,
+      awayScore,
       elapsedSeconds,
       recentNotes,
       liveCoachNotes,
@@ -1328,6 +1330,8 @@ app.post('/api/ai/analyze-live-frame', async (req: Request, res: Response) => {
       sport?: 'futsal' | 'football';
       homeTeam?: string;
       awayTeam?: string;
+      homeScore?: number;
+      awayScore?: number;
       elapsedSeconds?: number;
       recentNotes?: string[];
       liveCoachNotes?: string;
@@ -1351,10 +1355,12 @@ app.post('/api/ai/analyze-live-frame', async (req: Request, res: Response) => {
       teamLineup
     );
 
-    const prompt = `Anda adalah Analis Taktik AI profesional untuk pertandingan ${sportLabel} antara "${homeTeam || 'Tim Kita'}" (Home) vs "${awayTeam || 'Tim Lawan'}" (Away) pada detik ke-${elapsedSeconds ?? 0}.
+    const prompt = `Anda adalah Analis Taktik AI profesional untuk pertandingan ${sportLabel} antara "${homeTeam || 'Tim Kita'}" (Home, skor saat ini: ${homeScore ?? 0}) vs "${awayTeam || 'Tim Lawan'}" (Away, skor saat ini: ${awayScore ?? 0}) pada detik ke-${elapsedSeconds ?? 0}.
 ${contextStr}${coachDetailStr}${lineupStr}
 
-Amati frame kamera pertandingan secara detail: posisi setiap pemain di lapangan (cocokkan warna jersey dan nomor dari Daftar Susunan Pemain jika terlihat), jarak antarlini, tekanan bola (pressing), ruang terbuka, dan arah pergerakan pemain/orang yang terlihat di frame. Jika frame belum menampilkan lapangan penuh secara jelas, tetap berikan analisis posisi visual yang terlihat secara akurat dan instruksi taktis yang relevan.
+Amati frame kamera pertandingan secara detail:
+1. Posisi setiap pemain di lapangan (cocokkan warna jersey dan nomor dari Daftar Susunan Pemain jika terlihat), jarak antarlini, tekanan bola (pressing), ruang terbuka, dan arah pergerakan pemain/orang yang terlihat di frame.
+2. Deteksi skor/gol otomatis: periksa apakah terlihat papan skor di layar/lapangan, atau apakah pada frame ini terjadi momen gol yang sangat jelas (bola masuk ke dalam gawang atau selebrasi gol langsung). Jika tidak ada gol baru atau papan skor, pertahankan skor saat ini (${homeScore ?? 0}-${awayScore ?? 0}) dan isi goalDetectedTeam dengan "none".
 Berikan update taktis real-time dalam Bahasa Indonesia yang ringkas, tajam, dan siap dibaca pelatih dari pinggir lapangan.`;
 
     const response = await generateContentWithRetry({
@@ -1384,6 +1390,9 @@ Berikan update taktis real-time dalam Bahasa Indonesia yang ringkas, tajam, dan 
             momentum: { type: Type.STRING, description: 'home, away, atau balanced' },
             keyObservation: { type: Type.STRING, description: 'Analisis detail pergerakan pemain dan ruang lapangan' },
             recommendedAction: { type: Type.STRING, description: 'Tindakan langsung untuk pelatih' },
+            detectedScoreHome: { type: Type.INTEGER, description: 'Skor tim tuan rumah yang terdeteksi di papan skor atau setelah gol baru' },
+            detectedScoreAway: { type: Type.INTEGER, description: 'Skor tim lawan yang terdeteksi di papan skor atau setelah gol baru' },
+            goalDetectedTeam: { type: Type.STRING, description: 'home, away, atau none' },
             playerMovements: {
               type: Type.ARRAY,
               description: 'Pergerakan pemain yang terdeteksi di lapangan (maksimal 10 pemain)',
@@ -1414,6 +1423,9 @@ Berikan update taktis real-time dalam Bahasa Indonesia yang ringkas, tajam, dan 
             'momentum',
             'keyObservation',
             'recommendedAction',
+            'detectedScoreHome',
+            'detectedScoreAway',
+            'goalDetectedTeam',
             'playerMovements',
           ],
         },
@@ -1447,6 +1459,7 @@ app.post('/api/ai/analyze-match', async (req: Request, res: Response) => {
       awayTeam,
       homeScore,
       awayScore,
+      autoDetectScore = true,
       durationSeconds,
       frames,
       liveEvents,
@@ -1458,6 +1471,7 @@ app.post('/api/ai/analyze-match', async (req: Request, res: Response) => {
       awayTeam?: string;
       homeScore?: number;
       awayScore?: number;
+      autoDetectScore?: boolean;
       durationSeconds?: number;
       frames?: { timestampSec: number; imageBase64: string }[];
       liveEvents?: { timestampSec: number; tacticalAlert: string; keyObservation: string }[];
@@ -1496,17 +1510,23 @@ app.post('/api/ai/analyze-match', async (req: Request, res: Response) => {
       teamLineup
     );
 
+    const scoreInstruction = autoDetectScore
+      ? `Deteksi Skor Otomatis (WAJIB): Pelatih mengaktifkan deteksi skor otomatis dari video. Periksa seluruh frame video dengan cermat untuk membaca papan skor siaran/digital di layar atau papan skor lapangan, serta hitung momen gol/bola masuk gawang/selebrasi yang terlihat (plus catatan live/pelatih jika ada). Isi "detectedHomeScore" dan "detectedAwayScore" berdasarkan hasil pengamatan video yang paling akurat, dan jelaskan dasar deteksi skor tersebut secara singkat di "scoreDetectionNote" serta dalam ringkasan. Pastikan jumlah gol pemain pada playerStats selaras dengan skor yang terdeteksi.`
+      : `Skor referensi manual dari pelatih adalah ${homeTeam || 'Tim Home'} ${homeScore ?? 0} - ${awayScore ?? 0} ${awayTeam || 'Tim Away'}. Tetap isi "detectedHomeScore" dan "detectedAwayScore" sesuai skor yang terlihat/referensi (${homeScore ?? 0} dan ${awayScore ?? 0}) dan jelaskan di "scoreDetectionNote".`;
+
     const promptText = `Anda adalah Direktur Taktik & Analis Performa ${sportLabel} level elite.
 Analisislah pertandingan ${sportLabel} berikut secara mendalam berdasarkan rangkaian frame video yang dilampirkan serta konteks pertandingan:
-- Tim Tuan Rumah (Home): ${homeTeam || 'Tim Home'} (Skor: ${homeScore ?? 0})
-- Tim Tamu (Away): ${awayTeam || 'Tim Away'} (Skor: ${awayScore ?? 0})
+- Tim Tuan Rumah (Home): ${homeTeam || 'Tim Home'}${!autoDetectScore ? ` (Skor manual: ${homeScore ?? 0})` : ''}
+- Tim Tamu (Away): ${awayTeam || 'Tim Away'}${!autoDetectScore ? ` (Skor manual: ${awayScore ?? 0})` : ''}
 - Durasi Video/Pertandingan: ${durationSeconds ?? 0} detik
 - Catatan Tambahan & Detail Pelatih: ${coachNotes || 'Tidak ada'}
 ${lineupContext}
 ${liveTimelineSummary}
 
+${scoreInstruction}
+
 Berikan laporan analisis lengkap dalam Bahasa Indonesia profesional yang mencakup:
-1. Ringkasan eksekutif pertandingan & estimasi penguasaan bola.
+1. Deteksi skor akhir pertandingan (detectedHomeScore, detectedAwayScore, scoreDetectionNote) + ringkasan eksekutif pertandingan & estimasi penguasaan bola.
 2. Kekuatan & kelemahan kedua tim (Home & Away) secara spesifik taktis.
 3. Rekomendasi taktik otomatis untuk mengubah jalannya laga (transisi menyerang, bertahan, set-piece, pressing).
 4. Rekomendasi persiapan untuk pertandingan selanjutnya.
@@ -1524,6 +1544,9 @@ Berikan laporan analisis lengkap dalam Bahasa Indonesia profesional yang mencaku
         responseSchema: {
           type: Type.OBJECT,
           properties: {
+            detectedHomeScore: { type: Type.INTEGER, description: 'Skor akhir tim tuan rumah yang terdeteksi dari video/papan skor/gol.' },
+            detectedAwayScore: { type: Type.INTEGER, description: 'Skor akhir tim tamu yang terdeteksi dari video/papan skor/gol.' },
+            scoreDetectionNote: { type: Type.STRING, description: 'Penjelasan singkat dasar deteksi skor oleh AI dari video.' },
             possessionHome: { type: Type.INTEGER },
             possessionAway: { type: Type.INTEGER },
             summary: { type: Type.STRING },
@@ -1610,6 +1633,7 @@ Berikan laporan analisis lengkap dalam Bahasa Indonesia profesional yang mencaku
             },
           },
           required: [
+            'detectedHomeScore', 'detectedAwayScore', 'scoreDetectionNote',
             'possessionHome', 'possessionAway', 'summary',
             'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
             'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram', 'playerStats',

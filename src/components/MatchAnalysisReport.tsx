@@ -26,8 +26,12 @@ import {
   Sparkles,
   Pencil,
   Save,
+  Plus,
+  Trash2,
+  Link2,
 } from 'lucide-react';
 import type {
+  DriveVideoLinkItem,
   MatchAnalysisRecord,
   PlayerMatchStat,
   RegisteredCoachEntry,
@@ -39,12 +43,15 @@ import {
   fetchRegisteredCoaches,
   findRegisteredCoachByEmail,
   saveMatchRecord,
-  syncCloudPreviewToMatch,
   toggleMatchPublicShare,
   updateMatchSharedWithUids,
 } from '../lib/matchRepository';
 import { generateMatchPdfReport } from '../lib/pdfReportGenerator';
-import { buildGoogleDrivePreviewUrl, buildGoogleDriveViewUrl } from '../lib/googleDriveUtils';
+import {
+  buildGoogleDrivePreviewUrl,
+  buildGoogleDriveViewUrl,
+  parseMultipleGoogleDriveLinks,
+} from '../lib/googleDriveUtils';
 import { auth } from '../lib/firebase';
 
 interface MatchAnalysisReportProps {
@@ -101,27 +108,100 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
   const [draftAwayStrengths, setDraftAwayStrengths] = useState(match.awayStrengths.join('\n'));
   const [draftAwayWeaknesses, setDraftAwayWeaknesses] = useState(match.awayWeaknesses.join('\n'));
   const [draftPlayers, setDraftPlayers] = useState<PlayerMatchStat[]>(match.playerStats);
+  const [draftDriveLinks, setDraftDriveLinks] = useState<DriveVideoLinkItem[]>(() =>
+    Array.isArray(match.driveLinks) && match.driveLinks.length > 0
+      ? match.driveLinks
+      : match.driveFileId
+        ? [
+            {
+              fileId: match.driveFileId,
+              url: match.driveUrl || buildGoogleDriveViewUrl(match.driveFileId),
+              label: 'Video Google Drive 1',
+            },
+          ]
+        : []
+  );
+  const [draftDriveInput, setDraftDriveInput] = useState('');
+
+  const effectiveDriveLinks = useMemo<DriveVideoLinkItem[]>(() => {
+    if (Array.isArray(match.driveLinks) && match.driveLinks.length > 0) {
+      return match.driveLinks;
+    }
+    if (match.driveFileId) {
+      return [
+        {
+          fileId: match.driveFileId,
+          url: match.driveUrl || buildGoogleDriveViewUrl(match.driveFileId),
+          label: 'Video Google Drive 1',
+        },
+      ];
+    }
+    return [];
+  }, [match.driveFileId, match.driveLinks, match.driveUrl]);
+
+  const [activeDriveId, setActiveDriveId] = useState<string>(
+    () => effectiveDriveLinks[0]?.fileId || ''
+  );
+
+  const activeDriveLink = useMemo(
+    () =>
+      effectiveDriveLinks.find((l) => l.fileId === activeDriveId) ||
+      effectiveDriveLinks[0] ||
+      null,
+    [activeDriveId, effectiveDriveLinks]
+  );
+
+  const currentUid = auth.currentUser?.uid || null;
+  const canManageMatch =
+    !isSharedView &&
+    (!currentUid || !match.ownerId || match.ownerId === 'local' || match.ownerId === currentUid);
 
   const [videoMode, setVideoMode] = useState<'checking' | 'server' | 'cloud' | 'local' | 'unavailable'>('checking');
-  const [playerView, setPlayerView] = useState<'app' | 'drive'>(match.driveFileId ? 'drive' : 'app');
+  const [playerView, setPlayerView] = useState<'app' | 'drive'>(
+    effectiveDriveLinks.length > 0 ? 'drive' : 'app'
+  );
   const [videoSrc, setVideoSrc] = useState<string | null>(null);
-  const [syncingPreview, setSyncingPreview] = useState(false);
   const blobUrlRef = useRef<string | null>(null);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadCloudFallback = async (): Promise<boolean> => {
-    const blobUrl = await fetchCloudPreviewBlobUrl(match.id);
-    if (blobUrl) {
-      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-      blobUrlRef.current = blobUrl;
-      setVideoSrc(blobUrl);
-      setVideoMode('cloud');
-      return true;
+    if (match.videoId) {
+      const compactPreviewUrl = `/api/videos/${encodeURIComponent(match.videoId)}/cloud-preview`;
+      try {
+        const head = await fetch(compactPreviewUrl, { method: 'HEAD' });
+        if (head.ok) {
+          setVideoSrc(compactPreviewUrl);
+          setVideoMode('cloud');
+          return true;
+        }
+      } catch {
+        // ignore and try legacy Firestore preview chunks if present
+      }
+    }
+    if (match.cloudPreviewChunks && match.cloudPreviewChunks > 0) {
+      const blobUrl = await fetchCloudPreviewBlobUrl(match.id);
+      if (blobUrl) {
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = blobUrl;
+        setVideoSrc(blobUrl);
+        setVideoMode('cloud');
+        return true;
+      }
     }
     setVideoSrc(null);
     setVideoMode('unavailable');
     return false;
   };
+
+  useEffect(() => {
+    if (effectiveDriveLinks.length > 0) {
+      if (!effectiveDriveLinks.some((l) => l.fileId === activeDriveId)) {
+        setActiveDriveId(effectiveDriveLinks[0].fileId);
+      }
+    } else if (activeDriveId) {
+      setActiveDriveId('');
+    }
+  }, [effectiveDriveLinks, activeDriveId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -130,7 +210,8 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
       blobUrlRef.current = null;
     }
 
-    setPlayerView(match.driveFileId ? 'drive' : 'app');
+    setPlayerView(effectiveDriveLinks.length > 0 ? 'drive' : 'app');
+    setActiveDriveId(effectiveDriveLinks[0]?.fileId || '');
 
     if (!match.videoId) {
       setVideoMode('unavailable');
@@ -148,28 +229,10 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
         if (!cancelled && probe.ok && (ct.startsWith('video/') || ct.includes('octet-stream'))) {
           setVideoSrc(serverUrl);
           setVideoMode('server');
-
-          // Automatically sync a compact cross-device MP4 preview to Firestore if owner hasn't synced yet
-          const user = auth.currentUser;
-          if (
-            user &&
-            (match.ownerId === user.uid || match.ownerId === 'local') &&
-            !(match.cloudPreviewChunks && match.cloudPreviewChunks > 0)
-          ) {
-            setSyncingPreview(true);
-            syncCloudPreviewToMatch(match)
-              .then((updated) => {
-                if (!cancelled) onUpdateMatch(updated);
-              })
-              .catch(() => {})
-              .finally(() => {
-                if (!cancelled) setSyncingPreview(false);
-              });
-          }
           return;
         }
       } catch {
-        // ignore and try cloud fallback
+        // ignore and try compact preview / cloud fallback
       }
 
       if (cancelled) return;
@@ -231,12 +294,17 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
   }, [match.playerStats, playerQuery, teamFilter]);
 
   const handleTogglePublic = async () => {
-    if (togglingShare) return;
+    if (togglingShare || !canManageMatch) return;
     setTogglingShare(true);
+    setAccountShareStatus(null);
     try {
       const next = !match.isPublic;
       await toggleMatchPublicShare(match.id, next);
       onUpdateMatch({ ...match, isPublic: next });
+    } catch (err) {
+      setAccountShareStatus(
+        err instanceof Error ? err.message : 'Gagal mengubah status tautan publik.'
+      );
     } finally {
       setTogglingShare(false);
     }
@@ -248,9 +316,10 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
   };
 
   const handleShareSystemSheet = async () => {
-    if (!match.isPublic) {
-      await toggleMatchPublicShare(match.id, true).catch(() => {});
-      onUpdateMatch({ ...match, isPublic: true });
+    if (canManageMatch && !match.isPublic) {
+      await toggleMatchPublicShare(match.id, true)
+        .then(() => onUpdateMatch({ ...match, isPublic: true }))
+        .catch(() => {});
     }
     const text = `Analisis Taktik ${match.homeTeam} ${match.homeScore}-${match.awayScore} ${match.awayTeam} (${match.sport === 'futsal' ? 'Futsal' : 'Sepak Bola'}): ${match.summary.slice(0, 140)}...`;
     if (navigator.share) {
@@ -267,6 +336,10 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
       setAccountShareStatus('Masuk dengan akun Google terlebih dahulu untuk membagikan ke akun terdaftar.');
       return;
     }
+    if (!canManageMatch) {
+      setAccountShareStatus('Hanya pemilik laporan yang dapat membagikan akses akun.');
+      return;
+    }
     setUpdatingRecipientUid(recipient.uid);
     setAccountShareStatus(null);
     try {
@@ -279,12 +352,17 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
       const updated = await updateMatchSharedWithUids(match, nextUids);
       onUpdateMatch(updated);
       setAccountShareStatus(`Laporan berhasil dibagikan ke akun ${recipient.displayName}.`);
+    } catch (err) {
+      setAccountShareStatus(
+        err instanceof Error ? err.message : 'Gagal membagikan laporan ke akun terpilih.'
+      );
     } finally {
       setUpdatingRecipientUid(null);
     }
   };
 
   const handleRevokeAccess = async (uid: string) => {
+    if (!canManageMatch) return;
     setUpdatingRecipientUid(uid);
     setAccountShareStatus(null);
     try {
@@ -292,6 +370,10 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
       const updated = await updateMatchSharedWithUids(match, nextUids);
       onUpdateMatch(updated);
       setAccountShareStatus('Akses akun telah dicabut.');
+    } catch (err) {
+      setAccountShareStatus(
+        err instanceof Error ? err.message : 'Gagal mencabut akses akun.'
+      );
     } finally {
       setUpdatingRecipientUid(null);
     }
@@ -302,6 +384,10 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
     if (!emailInput.trim()) return;
     if (!auth.currentUser) {
       setAccountShareStatus('Masuk dengan akun Google terlebih dahulu untuk mencari akun terdaftar.');
+      return;
+    }
+    if (!canManageMatch) {
+      setAccountShareStatus('Hanya pemilik laporan yang dapat membagikan akses akun.');
       return;
     }
     setUpdatingRecipientUid('email-lookup');
@@ -318,15 +404,20 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
       }
       await handleGrantAccess(found);
       setEmailInput('');
+    } catch (err) {
+      setAccountShareStatus(
+        err instanceof Error ? err.message : 'Gagal mencari akun email terdaftar.'
+      );
     } finally {
       setUpdatingRecipientUid(null);
     }
   };
 
   const handleCopyShareLink = async () => {
-    if (!match.isPublic) {
-      await toggleMatchPublicShare(match.id, true).catch(() => {});
-      onUpdateMatch({ ...match, isPublic: true });
+    if (canManageMatch && !match.isPublic) {
+      await toggleMatchPublicShare(match.id, true)
+        .then(() => onUpdateMatch({ ...match, isPublic: true }))
+        .catch(() => {});
     }
     await navigator.clipboard.writeText(shareUrl);
     setCopiedLink(true);
@@ -344,7 +435,7 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
   };
 
   const handleSaveToCloud = async () => {
-    if (savingCloud) return;
+    if (savingCloud || !canManageMatch) return;
     setSavingCloud(true);
     setSaveNotice(null);
     try {
@@ -356,6 +447,10 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
           : 'Tersimpan di perangkat. Masuk dengan Google untuk menyimpan ke Cloud.'
       );
       window.setTimeout(() => setSaveNotice(null), 3500);
+    } catch (err) {
+      setSaveNotice(
+        err instanceof Error ? err.message : 'Gagal menyimpan laporan ke Cloud Firebase.'
+      );
     } finally {
       setSavingCloud(false);
     }
@@ -375,6 +470,20 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
     setDraftAwayStrengths(source.awayStrengths.join('\n'));
     setDraftAwayWeaknesses(source.awayWeaknesses.join('\n'));
     setDraftPlayers(source.playerStats.map((p) => ({ ...p })));
+    const links: DriveVideoLinkItem[] =
+      Array.isArray(source.driveLinks) && source.driveLinks.length > 0
+        ? source.driveLinks.map((l) => ({ ...l }))
+        : source.driveFileId
+          ? [
+              {
+                fileId: source.driveFileId,
+                url: source.driveUrl || buildGoogleDriveViewUrl(source.driveFileId),
+                label: 'Video Google Drive 1',
+              },
+            ]
+          : [];
+    setDraftDriveLinks(links);
+    setDraftDriveInput('');
   };
 
   const handleToggleEditor = () => {
@@ -492,6 +601,21 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
     setSaveNotice(null);
 
     try {
+      const mergedLinks: DriveVideoLinkItem[] = [];
+      const seenDrive = new Set<string>();
+      for (const item of draftDriveLinks) {
+        if (!item.fileId || seenDrive.has(item.fileId)) continue;
+        seenDrive.add(item.fileId);
+        mergedLinks.push(item);
+      }
+      if (draftDriveInput.trim()) {
+        for (const item of parseMultipleGoogleDriveLinks(draftDriveInput, mergedLinks.length)) {
+          if (seenDrive.has(item.fileId) || mergedLinks.length >= 12) continue;
+          seenDrive.add(item.fileId);
+          mergedLinks.push(item);
+        }
+      }
+
       const clampedPossHome = Math.max(0, Math.min(100, Math.round(Number(draftPossessionHome) || 50)));
       const updatedRecord: MatchAnalysisRecord = {
         ...match,
@@ -507,6 +631,9 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
         homeWeaknesses: parseLineList(draftHomeWeaknesses, match.homeWeaknesses),
         awayStrengths: parseLineList(draftAwayStrengths, match.awayStrengths),
         awayWeaknesses: parseLineList(draftAwayWeaknesses, match.awayWeaknesses),
+        driveLinks: mergedLinks,
+        driveFileId: mergedLinks[0]?.fileId || '',
+        driveUrl: mergedLinks[0]?.url || '',
         playerStats: draftPlayers.map((p) => ({
           ...p,
           playerNumber: Math.max(1, Math.min(99, Math.round(Number(p.playerNumber) || 1))),
@@ -590,7 +717,7 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
 
           {/* Coach Export & Share Actions */}
           <div className="flex flex-wrap items-center gap-2">
-            {!isSharedView && (
+            {canManageMatch && (
               <button
                 type="button"
                 onClick={handleToggleEditor}
@@ -604,7 +731,7 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
                 Edit &amp; Prompt AI
               </button>
             )}
-            {!isSharedView && (
+            {canManageMatch && (
               <button
                 type="button"
                 onClick={handleSaveToCloud}
@@ -628,15 +755,17 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
                 Unduh Video HD
               </a>
             )}
-            {match.driveFileId && (
+            {activeDriveLink && (
               <a
-                href={match.driveUrl || buildGoogleDriveViewUrl(match.driveFileId)}
+                href={activeDriveLink.url || buildGoogleDriveViewUrl(activeDriveLink.fileId)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors"
               >
                 <ExternalLink className="w-4 h-4 text-emerald-400" />
-                Buka Google Drive
+                {effectiveDriveLinks.length > 1
+                  ? `Buka Drive (${effectiveDriveLinks.length})`
+                  : 'Buka Google Drive'}
               </a>
             )}
             {videoMode === 'cloud' && videoSrc && (
@@ -680,7 +809,7 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
         {shareOpen && (
           <div className="p-4 sm:p-5 rounded-xl bg-slate-950 border border-slate-800 space-y-5">
             {/* Part 1: Share directly with Registered TaktikPitch Accounts */}
-            {!isSharedView && (
+            {canManageMatch && (
               <div className="space-y-3 pb-4 border-b border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-100">
@@ -822,7 +951,7 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
                 <p className="text-xs text-slate-400 font-mono-tabular break-all">{shareUrl}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {!isSharedView && (
+                {canManageMatch && (
                   <button
                     type="button"
                     onClick={handleTogglePublic}
@@ -1130,6 +1259,103 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
                   </div>
                 </div>
 
+                {/* Multiple Google Drive Links Attachment Section */}
+                <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5" />
+                      Tautan Video Google Drive Terkait ({draftDriveLinks.length}/12)
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Tempel 1 atau beberapa link (baris baru) lalu klik Tambah
+                    </span>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <textarea
+                      rows={2}
+                      value={draftDriveInput}
+                      onChange={(e) => setDraftDriveInput(e.target.value)}
+                      placeholder="https://drive.google.com/file/d/.../view"
+                      className="flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parsed = parseMultipleGoogleDriveLinks(
+                          draftDriveInput,
+                          draftDriveLinks.length
+                        );
+                        if (parsed.length === 0) return;
+                        setDraftDriveLinks((prev) => {
+                          const existingIds = new Set(prev.map((l) => l.fileId));
+                          const next = [...prev];
+                          for (const item of parsed) {
+                            if (existingIds.has(item.fileId) || next.length >= 12) continue;
+                            existingIds.add(item.fileId);
+                            next.push({ ...item, label: `Video Drive ${next.length + 1}` });
+                          }
+                          return next;
+                        });
+                        setDraftDriveInput('');
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Tambah Link
+                    </button>
+                  </div>
+                  {draftDriveLinks.length > 0 && (
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                      {draftDriveLinks.map((link, idx) => (
+                        <div
+                          key={link.fileId}
+                          className="flex items-center gap-2 p-2 rounded-lg bg-slate-950 border border-slate-800"
+                        >
+                          <span className="text-[11px] font-mono-tabular text-slate-500 w-6 text-center">
+                            #{idx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            value={link.label || ''}
+                            onChange={(e) =>
+                              setDraftDriveLinks((prev) =>
+                                prev.map((l) =>
+                                  l.fileId === link.fileId
+                                    ? { ...l, label: e.target.value.slice(0, 80) }
+                                    : l
+                                )
+                              )
+                            }
+                            placeholder={`Label video ${idx + 1}`}
+                            className="flex-1 h-8 px-2 rounded bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                          />
+                          <a
+                            href={link.url || buildGoogleDriveViewUrl(link.fileId)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-slate-400 hover:text-emerald-400 p-1"
+                            title="Buka di Google Drive"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftDriveLinks((prev) =>
+                                prev.filter((l) => l.fileId !== link.fileId)
+                              )
+                            }
+                            aria-label="Hapus link Drive"
+                            className="text-slate-400 hover:text-rose-400 p-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {draftPlayers.length > 0 && (
                   <div className="space-y-2">
                     <p className="text-[11px] font-semibold text-slate-400">
@@ -1302,49 +1528,75 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
             className="hidden"
           />
 
-          {match.driveFileId && (
-            <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setPlayerView('drive')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                    playerView === 'drive'
-                      ? 'bg-emerald-500 text-slate-950 font-bold'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Preview Google Drive
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPlayerView('app')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                    playerView === 'app'
-                      ? 'bg-emerald-500 text-slate-950 font-bold'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Pemutar Video HD
-                </button>
+          {effectiveDriveLinks.length > 0 && (
+            <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setPlayerView('drive')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      playerView === 'drive'
+                        ? 'bg-emerald-500 text-slate-950 font-bold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Preview Google Drive ({effectiveDriveLinks.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlayerView('app')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      playerView === 'app'
+                        ? 'bg-emerald-500 text-slate-950 font-bold'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Pemutar Video HD
+                  </button>
+                </div>
+                {activeDriveLink && (
+                  <a
+                    href={activeDriveLink.url || buildGoogleDriveViewUrl(activeDriveLink.fileId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
+                  >
+                    Buka Asli di Drive <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
               </div>
-              <a
-                href={match.driveUrl || buildGoogleDriveViewUrl(match.driveFileId)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
-              >
-                Buka Asli di Drive <ExternalLink className="w-3.5 h-3.5" />
-              </a>
+
+              {playerView === 'drive' && effectiveDriveLinks.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {effectiveDriveLinks.map((link, idx) => {
+                    const isActive = activeDriveLink?.fileId === link.fileId;
+                    return (
+                      <button
+                        key={link.fileId}
+                        type="button"
+                        onClick={() => setActiveDriveId(link.fileId)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                          isActive
+                            ? 'bg-emerald-500 text-slate-950 font-bold'
+                            : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
+                        }`}
+                      >
+                        {link.label || `Video Drive ${idx + 1}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
-          {match.driveFileId && playerView === 'drive' ? (
+          {activeDriveLink && playerView === 'drive' ? (
             <div className="relative bg-slate-950">
               <iframe
-                key={match.driveFileId}
-                src={buildGoogleDrivePreviewUrl(match.driveFileId)}
-                title={match.title}
+                key={activeDriveLink.fileId}
+                src={buildGoogleDrivePreviewUrl(activeDriveLink.fileId)}
+                title={activeDriveLink.label || match.title}
                 allow="autoplay; fullscreen"
                 allowFullScreen
                 className="w-full aspect-video bg-slate-950 border-0"
@@ -1374,14 +1626,11 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
                 }}
                 className="w-full aspect-video bg-slate-950 object-contain"
               />
-              {(videoMode === 'cloud' || syncingPreview) && (
+              {videoMode === 'cloud' && (
                 <div className="px-4 py-2 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                   <span>
-                    {syncingPreview
-                      ? 'Menyinkronkan salinan video cloud agar dapat diputar di perangkat & browser lain...'
-                      : 'Memutar salinan video Cloud MP4 (kompatibel lintas perangkat & browser)'}
+                    Memutar salinan video MP4 adaptif (kompatibel lintas perangkat &amp; browser)
                   </span>
-                  {syncingPreview && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />}
                 </div>
               )}
             </div>
