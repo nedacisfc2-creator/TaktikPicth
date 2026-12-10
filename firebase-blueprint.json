@@ -39,6 +39,73 @@
       },
       "required": ["uid", "displayName", "sportFocus", "createdAt", "updatedAt"]
     },
+    "CoachDirectoryEntry": {
+      "title": "CoachDirectoryEntry",
+      "description": "Non-PII public coach directory card for sharing match reports inside TaktikPitch.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Coach Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name.",
+          "maxLength": 100
+        },
+        "clubName": {
+          "type": "string",
+          "description": "Club or team name.",
+          "maxLength": 100
+        },
+        "sportFocus": {
+          "type": "string",
+          "description": "Sport discipline.",
+          "enum": ["futsal", "football", "both"]
+        },
+        "isDiscoverable": {
+          "type": "boolean",
+          "description": "Whether visible in registered accounts list."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "clubName", "sportFocus", "isDiscoverable", "updatedAt"]
+    },
+    "CoachEmailIndex": {
+      "title": "CoachEmailIndex",
+      "description": "Hashed email lookup index for resolving a registered coach without exposing PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Coach Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name.",
+          "maxLength": 100
+        },
+        "clubName": {
+          "type": "string",
+          "description": "Club name.",
+          "maxLength": 100
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "clubName", "updatedAt"]
+    },
     "MatchAnalysis": {
       "title": "MatchAnalysis",
       "description": "Saved football or futsal match video metadata, real-time tactical report, player stats, and training plan.",
@@ -49,6 +116,10 @@
           "description": "Owner coach UID.",
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sharedWithUids": {
+          "type": "array",
+          "description": "Registered account UIDs granted access to this match report."
         },
         "isPublic": {
           "type": "boolean",
@@ -206,6 +277,14 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/CoachProfile" },
       "description": "Private coach profile document keyed by Firebase Auth UID."
+    },
+    "/coachDirectory/{userId}": {
+      "schema": { "$ref": "#/entities/CoachDirectoryEntry" },
+      "description": "Non-PII directory of registered TaktikPitch accounts for direct report sharing."
+    },
+    "/coachEmailIndex/{emailHash}": {
+      "schema": { "$ref": "#/entities/CoachEmailIndex" },
+      "description": "Exact SHA-256 email hash lookup for locating registered coaches without exposing emails."
     },
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/MatchAnalysis" },

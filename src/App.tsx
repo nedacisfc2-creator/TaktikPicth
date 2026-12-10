@@ -25,6 +25,7 @@ import {
   ensureCoachProfile,
   fetchCoachMatches,
   fetchSharedMatchById,
+  fetchSharedWithMeMatches,
   loadLocalMatches,
   syncLocalMatchesToCloud,
 } from './lib/matchRepository';
@@ -195,6 +196,7 @@ function TaktikPitchShell() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [matches, setMatches] = useState<MatchAnalysisRecord[]>(() => loadLocalMatches());
+  const [sharedMatches, setSharedMatches] = useState<MatchAnalysisRecord[]>([]);
   const [loadingMatches, setLoadingMatches] = useState(false);
   const [selectedMatch, setSelectedMatch] = useState<MatchAnalysisRecord | null>(null);
   const [isSharedView, setIsSharedView] = useState(false);
@@ -237,11 +239,16 @@ function TaktikPitchShell() {
         try {
           await ensureCoachProfile(
             firebaseUser.uid,
-            firebaseUser.displayName || firebaseUser.email || 'Pelatih'
+            firebaseUser.displayName || firebaseUser.email || 'Pelatih',
+            firebaseUser.email
           );
           await syncLocalMatchesToCloud(firebaseUser.uid);
-          const list = await fetchCoachMatches();
-          setMatches(list);
+          const [ownList, sharedList] = await Promise.all([
+            fetchCoachMatches(),
+            fetchSharedWithMeMatches(),
+          ]);
+          setMatches(ownList);
+          setSharedMatches(sharedList);
         } catch (err) {
           console.error(err);
         } finally {
@@ -249,6 +256,7 @@ function TaktikPitchShell() {
         }
       } else {
         setMatches(loadLocalMatches());
+        setSharedMatches([]);
       }
     });
     return unsub;
@@ -568,10 +576,11 @@ function TaktikPitchShell() {
           {page === 'archive' && (
             <MatchArchiveView
               matches={matches}
+              sharedMatches={sharedMatches}
               loading={loadingMatches}
-              onSelectMatch={(m) => {
+              onSelectMatch={(m, fromShared) => {
                 setSelectedMatch(m);
-                setIsSharedView(false);
+                setIsSharedView(Boolean(fromShared));
                 setPage('report');
               }}
               onDeleteMatch={handleDeleteMatch}

@@ -13,7 +13,11 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
-import type { MatchAnalysisRecord, CoachProfile } from '../types/tactics';
+import type {
+  MatchAnalysisRecord,
+  CoachProfile,
+  RegisteredCoachEntry,
+} from '../types/tactics';
 
 const LOCAL_STORAGE_KEY = 'taktikpitch_local_matches_v1';
 
@@ -30,38 +34,87 @@ function clampStringArray(arr: string[] | undefined, maxItems: number, maxLen = 
   return arr.slice(0, maxItems).map((item) => String(item).slice(0, maxLen));
 }
 
-export async function ensureCoachProfile(userId: string, displayName: string): Promise<CoachProfile> {
+async function hashEmailSha256(email: string): Promise<string> {
+  const normalized = email.trim().toLowerCase();
+  const data = new TextEncoder().encode(normalized);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function ensureCoachProfile(
+  userId: string,
+  displayName: string,
+  email?: string | null
+): Promise<CoachProfile> {
   const safeUid = sanitizeId(userId);
   const ref = doc(db, 'users', safeUid);
+  let profile: CoachProfile;
+
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const d = snap.data();
-      return {
+      profile = {
         uid: safeUid,
         displayName: String(d.displayName || displayName),
         clubName: String(d.clubName || ''),
         sportFocus: (d.sportFocus as CoachProfile['sportFocus']) || 'both',
       };
+    } else {
+      const payload = {
+        uid: safeUid,
+        displayName: clampString(displayName || 'Pelatih', 100),
+        clubName: '',
+        sportFocus: 'both' as const,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(ref, payload);
+      profile = {
+        uid: safeUid,
+        displayName: payload.displayName,
+        clubName: '',
+        sportFocus: 'both',
+      };
     }
-    const payload = {
-      uid: safeUid,
-      displayName: clampString(displayName || 'Pelatih', 100),
-      clubName: '',
-      sportFocus: 'both' as const,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(ref, payload);
-    return {
-      uid: safeUid,
-      displayName: payload.displayName,
-      clubName: '',
-      sportFocus: 'both',
-    };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${safeUid}`);
   }
+
+  // Register non-PII coach directory card for sharing within TaktikPitch
+  const dirRef = doc(db, 'coachDirectory', safeUid);
+  try {
+    await setDoc(dirRef, {
+      uid: safeUid,
+      displayName: clampString(profile.displayName || 'Pelatih', 100),
+      clubName: clampString(profile.clubName || '', 100),
+      sportFocus: profile.sportFocus,
+      isDiscoverable: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `coachDirectory/${safeUid}`);
+  }
+
+  // Register SHA-256 email lookup index without storing raw email
+  if (email && email.includes('@')) {
+    const emailHash = await hashEmailSha256(email);
+    const idxRef = doc(db, 'coachEmailIndex', emailHash);
+    try {
+      await setDoc(idxRef, {
+        uid: safeUid,
+        displayName: clampString(profile.displayName || 'Pelatih', 100),
+        clubName: clampString(profile.clubName || '', 100),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `coachEmailIndex/${emailHash}`);
+    }
+  }
+
+  return profile;
 }
 
 export async function updateCoachProfile(profile: CoachProfile): Promise<void> {
@@ -74,8 +127,60 @@ export async function updateCoachProfile(profile: CoachProfile): Promise<void> {
       sportFocus: profile.sportFocus,
       updatedAt: serverTimestamp(),
     });
+    await setDoc(doc(db, 'coachDirectory', safeUid), {
+      uid: safeUid,
+      displayName: clampString(profile.displayName, 100),
+      clubName: clampString(profile.clubName, 100),
+      sportFocus: profile.sportFocus,
+      isDiscoverable: true,
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${safeUid}`);
+  }
+}
+
+export async function fetchRegisteredCoaches(): Promise<RegisteredCoachEntry[]> {
+  const user = auth.currentUser;
+  if (!user) return [];
+  const colRef = collection(db, 'coachDirectory');
+  try {
+    const q = query(colRef, where('isDiscoverable', '==', true), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          uid: String(data.uid || d.id),
+          displayName: String(data.displayName || 'Pelatih'),
+          clubName: String(data.clubName || ''),
+          sportFocus: (data.sportFocus as RegisteredCoachEntry['sportFocus']) || 'both',
+        };
+      })
+      .filter((entry) => entry.uid !== user.uid);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'coachDirectory');
+  }
+}
+
+export async function findRegisteredCoachByEmail(
+  email: string
+): Promise<RegisteredCoachEntry | null> {
+  if (!auth.currentUser || !email.trim().includes('@')) return null;
+  const emailHash = await hashEmailSha256(email);
+  const path = `coachEmailIndex/${emailHash}`;
+  try {
+    const snap = await getDoc(doc(db, 'coachEmailIndex', emailHash));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      uid: String(d.uid),
+      displayName: String(d.displayName || 'Pelatih'),
+      clubName: String(d.clubName || ''),
+      sportFocus: 'both',
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
   }
 }
 
@@ -84,9 +189,21 @@ function sanitizeRecordArray<T>(arr: T[] | undefined, maxItems: number): T[] {
   return arr.slice(0, maxItems).map((item) => JSON.parse(JSON.stringify(item)) as T);
 }
 
+function sanitizeIdList(arr: string[] | undefined, maxItems = 25): string[] {
+  if (!Array.isArray(arr)) return [];
+  const unique = new Set<string>();
+  for (const item of arr) {
+    const clean = String(item).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    if (clean) unique.add(clean);
+    if (unique.size >= maxItems) break;
+  }
+  return Array.from(unique);
+}
+
 function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, isCreate: boolean) {
   const base = {
     isPublic: Boolean(match.isPublic),
+    sharedWithUids: sanitizeIdList(match.sharedWithUids, 25),
     title: clampString(match.title || `${match.homeTeam} vs ${match.awayTeam}`, 140),
     sport: match.sport === 'football' ? 'football' : 'futsal',
     sourceType: match.sourceType === 'live' ? 'live' : 'upload',
@@ -125,7 +242,6 @@ function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, is
 }
 
 export async function saveMatchRecord(match: MatchAnalysisRecord): Promise<MatchAnalysisRecord> {
-  // Always keep a fast local cache copy as well
   saveLocalMatch(match);
 
   const user = auth.currentUser;
@@ -160,7 +276,7 @@ export async function syncLocalMatchesToCloud(userId: string): Promise<void> {
     try {
       await saveMatchRecord({ ...item, ownerId: userId });
     } catch {
-      // Skip individual sync errors so login flow remains smooth
+      // Skip individual sync errors
     }
   }
 }
@@ -178,6 +294,35 @@ export async function toggleMatchPublicShare(matchId: string, isPublic: boolean)
       isPublic,
       updatedAt: serverTimestamp(),
     });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `matches/${safeId}`);
+  }
+}
+
+export async function updateMatchSharedWithUids(
+  match: MatchAnalysisRecord,
+  sharedWithUids: string[]
+): Promise<MatchAnalysisRecord> {
+  const cleanUids = sanitizeIdList(sharedWithUids, 25);
+  const updatedLocalMatch = { ...match, sharedWithUids: cleanUids };
+  saveLocalMatch(updatedLocalMatch);
+
+  const user = auth.currentUser;
+  if (!user) return updatedLocalMatch;
+
+  const safeId = sanitizeId(match.id);
+  const docRef = doc(db, 'matches', safeId);
+  try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
+      const created = await saveMatchRecord(updatedLocalMatch);
+      return created;
+    }
+    await updateDoc(docRef, {
+      sharedWithUids: cleanUids,
+      updatedAt: serverTimestamp(),
+    });
+    return { ...updatedLocalMatch, ownerId: user.uid };
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `matches/${safeId}`);
   }
@@ -201,6 +346,7 @@ function docToMatchRecord(id: string, d: Record<string, unknown>): MatchAnalysis
   return {
     id,
     ownerId: String(d.ownerId || ''),
+    sharedWithUids: Array.isArray(d.sharedWithUids) ? (d.sharedWithUids as string[]) : [],
     isPublic: Boolean(d.isPublic),
     title: String(d.title || 'Pertandingan'),
     sport: d.sport === 'football' ? 'football' : 'futsal',
@@ -247,16 +393,29 @@ export async function fetchCoachMatches(): Promise<MatchAnalysisRecord[]> {
 
   const colRef = collection(db, 'matches');
   try {
-    const q = query(
-      colRef,
-      where('ownerId', '==', user.uid),
-      limit(40)
-    );
+    const q = query(colRef, where('ownerId', '==', user.uid), limit(40));
     const snap = await getDocs(q);
     const remote = snap.docs.map((docSnap) => docToMatchRecord(docSnap.id, docSnap.data()));
     const remoteIds = new Set(remote.map((r) => r.id));
     const merged = [...remote, ...local.filter((l) => !remoteIds.has(l.id) && l.ownerId === 'local')];
     return merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'matches');
+  }
+}
+
+export async function fetchSharedWithMeMatches(): Promise<MatchAnalysisRecord[]> {
+  const user = auth.currentUser;
+  if (!user) return [];
+
+  const colRef = collection(db, 'matches');
+  try {
+    const q = query(colRef, where('sharedWithUids', 'array-contains', user.uid), limit(40));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((docSnap) => docToMatchRecord(docSnap.id, docSnap.data()))
+      .filter((m) => m.ownerId !== user.uid)
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'matches');
   }

@@ -9,6 +9,7 @@ import {
   Globe,
   Lock,
   FileText,
+  Users,
 } from 'lucide-react';
 import type { MatchAnalysisRecord } from '../types/tactics';
 import { formatBytes, formatDuration } from '../lib/videoUtils';
@@ -17,8 +18,9 @@ import { auth } from '../lib/firebase';
 
 interface MatchArchiveViewProps {
   matches: MatchAnalysisRecord[];
+  sharedMatches: MatchAnalysisRecord[];
   loading: boolean;
-  onSelectMatch: (match: MatchAnalysisRecord) => void;
+  onSelectMatch: (match: MatchAnalysisRecord, fromShared?: boolean) => void;
   onDeleteMatch: (matchId: string) => void;
   onGoLive: () => void;
   onGoUpload: () => void;
@@ -26,17 +28,21 @@ interface MatchArchiveViewProps {
 
 export const MatchArchiveView: React.FC<MatchArchiveViewProps> = ({
   matches,
+  sharedMatches,
   loading,
   onSelectMatch,
   onDeleteMatch,
   onGoLive,
   onGoUpload,
 }) => {
+  const [ownershipTab, setOwnershipTab] = useState<'mine' | 'shared'>('mine');
   const [sportFilter, setSportFilter] = useState<'all' | 'futsal' | 'football'>('all');
   const [queryText, setQueryText] = useState('');
 
+  const activeList = ownershipTab === 'mine' ? matches : sharedMatches;
+
   const filtered = useMemo(() => {
-    return matches.filter((m) => {
+    return activeList.filter((m) => {
       if (sportFilter !== 'all' && m.sport !== sportFilter) return false;
       if (queryText.trim()) {
         const q = queryText.toLowerCase();
@@ -48,7 +54,7 @@ export const MatchArchiveView: React.FC<MatchArchiveViewProps> = ({
       }
       return true;
     });
-  }, [matches, queryText, sportFilter]);
+  }, [activeList, queryText, sportFilter]);
 
   if (loading) {
     return (
@@ -65,42 +71,71 @@ export const MatchArchiveView: React.FC<MatchArchiveViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
-        <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800 w-fit">
-          <button
-            type="button"
-            onClick={() => setSportFilter('all')}
-            className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold transition-colors ${
-              sportFilter === 'all' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Semua ({matches.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSportFilter('futsal')}
-            className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold transition-colors ${
-              sportFilter === 'futsal'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Futsal
-          </button>
-          <button
-            type="button"
-            onClick={() => setSportFilter('football')}
-            className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold transition-colors ${
-              sportFilter === 'football'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Sepak Bola
-          </button>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Ownership Toggle: Milik Saya | Dibagikan ke Saya */}
+          <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setOwnershipTab('mine')}
+              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                ownershipTab === 'mine'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Milik Saya ({matches.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOwnershipTab('shared')}
+              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                ownershipTab === 'shared'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Dibagikan ke Saya ({sharedMatches.length})
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setSportFilter('all')}
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                sportFilter === 'all' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Semua
+            </button>
+            <button
+              type="button"
+              onClick={() => setSportFilter('futsal')}
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                sportFilter === 'futsal'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Futsal
+            </button>
+            <button
+              type="button"
+              onClick={() => setSportFilter('football')}
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                sportFilter === 'football'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Sepak Bola
+            </button>
+          </div>
         </div>
 
-        <div className="relative w-full sm:w-72">
+        <div className="relative w-full lg:w-72">
           <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -115,27 +150,35 @@ export const MatchArchiveView: React.FC<MatchArchiveViewProps> = ({
       {filtered.length === 0 ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center space-y-4">
           <h3 className="text-lg font-bold text-slate-100">
-            {matches.length === 0 ? 'Belum Ada Rekaman Analisis Tersimpan' : 'Tidak Ada Hasil yang Cocok'}
+            {ownershipTab === 'shared'
+              ? 'Belum Ada Laporan yang Dibagikan ke Akun Anda'
+              : matches.length === 0
+                ? 'Belum Ada Rekaman Analisis Tersimpan'
+                : 'Tidak Ada Hasil yang Cocok'}
           </h3>
           <p className="text-sm text-slate-400 max-w-md mx-auto">
-            Mulai sesi kamera live atau unggah video pertandingan HD untuk menghasilkan laporan taktik otomatis, statistik pemain, dan program latihan.
+            {ownershipTab === 'shared'
+              ? 'Laporan yang dibagikan oleh pelatih atau analis lain ke akun Google Anda akan muncul otomatis di sini.'
+              : 'Mulai sesi kamera live atau unggah video pertandingan HD untuk menghasilkan laporan taktik otomatis, statistik pemain, dan program latihan.'}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={onGoLive}
-              className="min-h-[44px] px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
-            >
-              <Video className="w-4 h-4" /> Mulai Kamera Live
-            </button>
-            <button
-              type="button"
-              onClick={onGoUpload}
-              className="min-h-[44px] px-5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-            >
-              <UploadCloud className="w-4 h-4" /> Unggah Video HD
-            </button>
-          </div>
+          {ownershipTab === 'mine' && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={onGoLive}
+                className="min-h-[44px] px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Video className="w-4 h-4" /> Mulai Kamera Live
+              </button>
+              <button
+                type="button"
+                onClick={onGoUpload}
+                className="min-h-[44px] px-5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <UploadCloud className="w-4 h-4" /> Unggah Video HD
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="divide-y divide-slate-800 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
@@ -145,7 +188,7 @@ export const MatchArchiveView: React.FC<MatchArchiveViewProps> = ({
               className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-800/30 transition-colors"
             >
               <div
-                onClick={() => onSelectMatch(m)}
+                onClick={() => onSelectMatch(m, ownershipTab === 'shared')}
                 className="min-w-0 flex-1 cursor-pointer space-y-1.5"
               >
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
@@ -164,7 +207,11 @@ export const MatchArchiveView: React.FC<MatchArchiveViewProps> = ({
                   )}
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1">
-                    {m.isPublic ? (
+                    {ownershipTab === 'shared' ? (
+                      <>
+                        <Users className="w-3.5 h-3.5 text-sky-400" /> Dibagikan ke Anda
+                      </>
+                    ) : m.isPublic ? (
                       <>
                         <Globe className="w-3.5 h-3.5 text-emerald-400" /> Publik
                       </>
@@ -206,17 +253,19 @@ export const MatchArchiveView: React.FC<MatchArchiveViewProps> = ({
                     <Download className="w-4 h-4" />
                   </a>
                 )}
+                {ownershipTab === 'mine' && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteMatch(m.id)}
+                    title="Hapus Arsip"
+                    className="min-h-[42px] min-w-[42px] px-3 rounded-xl bg-slate-950 hover:bg-rose-950/60 border border-slate-800 hover:border-rose-800 text-slate-400 hover:text-rose-300 inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => onDeleteMatch(m.id)}
-                  title="Hapus Arsip"
-                  className="min-h-[42px] min-w-[42px] px-3 rounded-xl bg-slate-950 hover:bg-rose-950/60 border border-slate-800 hover:border-rose-800 text-slate-400 hover:text-rose-300 inline-flex items-center justify-center cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectMatch(m)}
+                  onClick={() => onSelectMatch(m, ownershipTab === 'shared')}
                   className="min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   Buka Laporan <ChevronRight className="w-4 h-4" />

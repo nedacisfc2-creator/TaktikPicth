@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -17,11 +17,24 @@ import {
   TrendingUp,
   CloudUpload,
   Loader2,
+  Users,
+  UserPlus,
+  X,
 } from 'lucide-react';
-import type { MatchAnalysisRecord, PlayerMatchStat } from '../types/tactics';
+import type {
+  MatchAnalysisRecord,
+  PlayerMatchStat,
+  RegisteredCoachEntry,
+} from '../types/tactics';
 import { TacticalPitchSvg } from './TacticalPitchSvg';
 import { formatBytes, formatDuration } from '../lib/videoUtils';
-import { saveMatchRecord, toggleMatchPublicShare } from '../lib/matchRepository';
+import {
+  fetchRegisteredCoaches,
+  findRegisteredCoachByEmail,
+  saveMatchRecord,
+  toggleMatchPublicShare,
+  updateMatchSharedWithUids,
+} from '../lib/matchRepository';
 import { generateMatchPdfReport } from '../lib/pdfReportGenerator';
 import { auth } from '../lib/firebase';
 
@@ -52,6 +65,20 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
   const [exportingPdf, setExportingPdf] = useState(false);
   const [savingCloud, setSavingCloud] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [registeredCoaches, setRegisteredCoaches] = useState<RegisteredCoachEntry[]>([]);
+  const [loadingCoaches, setLoadingCoaches] = useState(false);
+  const [emailInput, setEmailInput] = useState('');
+  const [accountShareStatus, setAccountShareStatus] = useState<string | null>(null);
+  const [updatingRecipientUid, setUpdatingRecipientUid] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!shareOpen || !auth.currentUser) return;
+    setLoadingCoaches(true);
+    fetchRegisteredCoaches()
+      .then((list) => setRegisteredCoaches(list))
+      .catch(() => {})
+      .finally(() => setLoadingCoaches(false));
+  }, [shareOpen]);
 
   const shareUrl = useMemo(() => {
     const url = new URL(window.location.href);
@@ -86,26 +113,85 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
     }
   };
 
-  const handleShareNative = async () => {
+  const handleShareTogglePanel = () => {
+    setShareOpen((o) => !o);
+    setAccountShareStatus(null);
+  };
+
+  const handleShareSystemSheet = async () => {
     if (!match.isPublic) {
       await toggleMatchPublicShare(match.id, true).catch(() => {});
       onUpdateMatch({ ...match, isPublic: true });
     }
     const text = `Analisis Taktik ${match.homeTeam} ${match.homeScore}-${match.awayScore} ${match.awayTeam} (${match.sport === 'futsal' ? 'Futsal' : 'Sepak Bola'}): ${match.summary.slice(0, 140)}...`;
-
     if (navigator.share) {
-      try {
-        await navigator.share({
-          title: match.title,
-          text,
-          url: shareUrl,
-        });
-        return;
-      } catch {
-        // Fallback to share sheet
-      }
+      await navigator.share({
+        title: match.title,
+        text,
+        url: shareUrl,
+      }).catch(() => {});
     }
-    setShareOpen((o) => !o);
+  };
+
+  const handleGrantAccess = async (recipient: RegisteredCoachEntry) => {
+    if (!auth.currentUser) {
+      setAccountShareStatus('Masuk dengan akun Google terlebih dahulu untuk membagikan ke akun terdaftar.');
+      return;
+    }
+    setUpdatingRecipientUid(recipient.uid);
+    setAccountShareStatus(null);
+    try {
+      const current = match.sharedWithUids || [];
+      if (current.includes(recipient.uid)) {
+        setAccountShareStatus(`${recipient.displayName} sudah memiliki akses ke laporan ini.`);
+        return;
+      }
+      const nextUids = [...current, recipient.uid];
+      const updated = await updateMatchSharedWithUids(match, nextUids);
+      onUpdateMatch(updated);
+      setAccountShareStatus(`Laporan berhasil dibagikan ke akun ${recipient.displayName}.`);
+    } finally {
+      setUpdatingRecipientUid(null);
+    }
+  };
+
+  const handleRevokeAccess = async (uid: string) => {
+    setUpdatingRecipientUid(uid);
+    setAccountShareStatus(null);
+    try {
+      const nextUids = (match.sharedWithUids || []).filter((id) => id !== uid);
+      const updated = await updateMatchSharedWithUids(match, nextUids);
+      onUpdateMatch(updated);
+      setAccountShareStatus('Akses akun telah dicabut.');
+    } finally {
+      setUpdatingRecipientUid(null);
+    }
+  };
+
+  const handleShareByEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailInput.trim()) return;
+    if (!auth.currentUser) {
+      setAccountShareStatus('Masuk dengan akun Google terlebih dahulu untuk mencari akun terdaftar.');
+      return;
+    }
+    setUpdatingRecipientUid('email-lookup');
+    setAccountShareStatus(null);
+    try {
+      const found = await findRegisteredCoachByEmail(emailInput);
+      if (!found) {
+        setAccountShareStatus('Email tersebut belum terdaftar atau belum pernah login di aplikasi ini.');
+        return;
+      }
+      if (found.uid === auth.currentUser.uid) {
+        setAccountShareStatus('Anda adalah pemilik laporan ini.');
+        return;
+      }
+      await handleGrantAccess(found);
+      setEmailInput('');
+    } finally {
+      setUpdatingRecipientUid(null);
+    }
   };
 
   const handleCopyShareLink = async () => {
@@ -228,7 +314,7 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
             </button>
             <button
               type="button"
-              onClick={handleShareNative}
+              onClick={handleShareTogglePanel}
               className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer"
             >
               <Share2 className="w-4 h-4" />
@@ -244,60 +330,196 @@ export const MatchAnalysisReport: React.FC<MatchAnalysisReportProps> = ({
           </div>
         )}
 
-        {/* Inline Share Panel */}
+        {/* Inline Share Panel: Registered Accounts + Public/Social Links */}
         {shareOpen && (
-          <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                {match.isPublic ? (
-                  <>
-                    <Globe className="w-4 h-4 text-emerald-400" />
-                    <span>Tautan Publik Aktif (Dapat dibuka pelatih & tim)</span>
-                  </>
+          <div className="p-4 sm:p-5 rounded-xl bg-slate-950 border border-slate-800 space-y-5">
+            {/* Part 1: Share directly with Registered TaktikPitch Accounts */}
+            {!isSharedView && (
+              <div className="space-y-3 pb-4 border-b border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-100">
+                    <Users className="w-4 h-4 text-emerald-400" />
+                    <span>Bagikan ke Akun Terdaftar TaktikPitch</span>
+                  </div>
+                  <span className="text-xs text-slate-400 font-mono-tabular">
+                    {(match.sharedWithUids || []).length} akun diberi akses
+                  </span>
+                </div>
+
+                {!auth.currentUser ? (
+                  <p className="text-xs text-amber-300">
+                    Silakan masuk lewat tombol &ldquo;Masuk Pelatih&rdquo; di kanan atas untuk membagikan laporan ke sesama akun terdaftar.
+                  </p>
                 ) : (
                   <>
-                    <Lock className="w-4 h-4 text-amber-400" />
-                    <span>Laporan Privat (Hanya Anda)</span>
+                    <form onSubmit={handleShareByEmail} className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="email"
+                        value={emailInput}
+                        onChange={(e) => setEmailInput(e.target.value)}
+                        placeholder="Masukkan email akun terdaftar (mis. pelatih@gmail.com)"
+                        className="flex-1 h-10 px-3.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={updatingRecipientUid === 'email-lookup' || !emailInput.trim()}
+                        className="min-h-[40px] px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        Kirim Akses Email
+                      </button>
+                    </form>
+
+                    {accountShareStatus && (
+                      <p className="text-xs text-emerald-300">{accountShareStatus}</p>
+                    )}
+
+                    {/* Registered Coaches Directory Picker */}
+                    <div className="space-y-2">
+                      <p className="text-xs text-slate-400">
+                        {loadingCoaches
+                          ? 'Memuat daftar akun terdaftar...'
+                          : registeredCoaches.length > 0
+                            ? 'Pilih langsung dari akun pelatih yang terdaftar:'
+                            : 'Belum ada akun terdaftar lain di direktori (gunakan pencarian email di atas).'}
+                      </p>
+                      {registeredCoaches.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
+                          {registeredCoaches.map((coach) => {
+                            const hasAccess = (match.sharedWithUids || []).includes(coach.uid);
+                            const isBusy = updatingRecipientUid === coach.uid;
+                            return (
+                              <div
+                                key={coach.uid}
+                                className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-900 border border-slate-800"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-100 truncate">
+                                    {coach.displayName}
+                                  </p>
+                                  <p className="text-[11px] text-slate-400 truncate">
+                                    {coach.clubName || 'Pelatih Terdaftar'}
+                                  </p>
+                                </div>
+                                {hasAccess ? (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleRevokeAccess(coach.uid)}
+                                    className="px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-300 hover:bg-rose-950/60 hover:text-rose-300 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                  >
+                                    <Check className="w-3 h-3" /> Terbagi
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleGrantAccess(coach)}
+                                    className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-slate-200 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors"
+                                  >
+                                    {isBusy ? '...' : 'Bagikan'}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Active shared UIDs not in current directory view */}
+                    {(match.sharedWithUids || []).length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <span className="text-[11px] text-slate-400">Akun dengan akses:</span>
+                        {(match.sharedWithUids || []).map((uid) => {
+                          const found = registeredCoaches.find((c) => c.uid === uid);
+                          return (
+                            <span
+                              key={uid}
+                              className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-lg"
+                            >
+                              <span>{found?.displayName || `Akun ${uid.slice(0, 6)}`}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeAccess(uid)}
+                                aria-label="Cabut akses"
+                                className="text-slate-400 hover:text-rose-400 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </>
                 )}
               </div>
-              <p className="text-xs text-slate-400 font-mono-tabular break-all">{shareUrl}</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {!isSharedView && (
+            )}
+
+            {/* Part 2: Public Link & Social Media Sharing */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                  {match.isPublic ? (
+                    <>
+                      <Globe className="w-4 h-4 text-emerald-400" />
+                      <span>Tautan Publik Aktif (Dapat dibuka pelatih & tim)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-4 h-4 text-amber-400" />
+                      <span>Laporan Privat (Hanya Anda & Akun Terdaftar yang Dipilih)</span>
+                    </>
+                  )}
+                </div>
+                <p className="text-xs text-slate-400 font-mono-tabular break-all">{shareUrl}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!isSharedView && (
+                  <button
+                    type="button"
+                    onClick={handleTogglePublic}
+                    disabled={togglingShare}
+                    className="min-h-[40px] px-3 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    {match.isPublic ? 'Jadikan Privat' : 'Aktifkan Publik'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={handleTogglePublic}
-                  disabled={togglingShare}
-                  className="min-h-[40px] px-3 rounded-lg bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  onClick={handleCopyShareLink}
+                  className="min-h-[40px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {match.isPublic ? 'Jadikan Privat' : 'Aktifkan Publik'}
+                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedLink ? 'Tersalin' : 'Salin Link'}
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={handleCopyShareLink}
-                className="min-h-[40px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedLink ? 'Tersalin' : 'Salin Link'}
-              </button>
-              <a
-                href={whatsappUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[40px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center"
-              >
-                WhatsApp
-              </a>
-              <a
-                href={twitterUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[40px] px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white inline-flex items-center"
-              >
-                X / Twitter
-              </a>
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center"
+                >
+                  WhatsApp
+                </a>
+                <a
+                  href={twitterUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white inline-flex items-center"
+                >
+                  X / Twitter
+                </a>
+                {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                  <button
+                    type="button"
+                    onClick={handleShareSystemSheet}
+                    className="min-h-[40px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-100 cursor-pointer"
+                  >
+                    Lainnya
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}

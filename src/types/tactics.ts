@@ -78,6 +78,7 @@ export interface PlayerMatchStat {
 export interface MatchAnalysisRecord {
   id: string;
   ownerId: string;
+  sharedWithUids?: string[];
   isPublic: boolean;
   title: string;
   sport: SportType;
@@ -107,6 +108,13 @@ export interface MatchAnalysisRecord {
 }
 
 export interface CoachProfile {
+  uid: string;
+  displayName: string;
+  clubName: string;
+  sportFocus: 'futsal' | 'football' | 'both';
+}
+
+export interface RegisteredCoachEntry {
   uid: string;
   displayName: string;
   clubName: string;

@@ -30,6 +30,10 @@ service cloud.firestore {
       return arr is list && arr.size() <= maxItems && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 500));
     }
 
+    function isBoundedIdList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || isValidId(arr[0]));
+    }
+
     function isBoundedObjectList(arr, maxItems) {
       return arr is list && arr.size() <= maxItems && (arr.size() == 0 || arr[0] is map);
     }
@@ -46,6 +50,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDirectoryEntry(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'clubName', 'sportFocus', 'isDiscoverable', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'clubName', 'sportFocus', 'isDiscoverable', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidString(data.displayName, 1, 100)
+        && isValidString(data.clubName, 0, 100)
+        && data.sportFocus in ['futsal', 'football', 'both']
+        && data.isDiscoverable is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailIndexEntry(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'clubName', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'clubName', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidString(data.displayName, 1, 100)
+        && isValidString(data.clubName, 0, 100)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidMatchAnalysis(data) {
       return data.keys().hasAll([
           'ownerId', 'isPublic', 'title', 'sport', 'sourceType',
@@ -57,7 +83,7 @@ service cloud.firestore {
           'playerStats', 'liveEvents', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'isPublic', 'title', 'sport', 'sourceType',
+          'ownerId', 'sharedWithUids', 'isPublic', 'title', 'sport', 'sourceType',
           'homeTeam', 'awayTeam', 'homeScore', 'awayScore',
           'durationSeconds', 'videoId', 'videoMimeType', 'videoSizeBytes',
           'resolutionLabel', 'possessionHome', 'possessionAway', 'summary',
@@ -66,6 +92,7 @@ service cloud.firestore {
           'playerStats', 'liveEvents', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
+        && (!('sharedWithUids' in data) || isBoundedIdList(data.sharedWithUids, 25))
         && data.isPublic is bool
         && isValidString(data.title, 1, 140)
         && data.sport in ['futsal', 'football']
@@ -115,15 +142,58 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /coachDirectory/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && existing().isDiscoverable == true;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidDirectoryEntry(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidDirectoryEntry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'clubName', 'sportFocus', 'isDiscoverable', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /coachEmailIndex/{emailHash} {
+      allow get: if isSignedIn() && isValidId(emailHash) && (
+        resource == null || existing().uid is string
+      );
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(emailHash)
+        && isValidEmailIndexEntry(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(emailHash)
+        && existing().uid == request.auth.uid
+        && isValidEmailIndexEntry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'clubName', 'updatedAt']);
+      allow delete: if false;
+    }
+
     match /matches/{matchId} {
       allow get: if isValidId(matchId) && (
         (isSignedIn() && resource == null) ||
         (resource != null && (
           existing().isPublic == true ||
-          (isSignedIn() && existing().ownerId == request.auth.uid)
+          (isSignedIn() && (
+            existing().ownerId == request.auth.uid ||
+            ('sharedWithUids' in resource.data && request.auth.uid in existing().sharedWithUids)
+          ))
         ))
       );
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        ('sharedWithUids' in resource.data && request.auth.uid in existing().sharedWithUids)
+      );
       allow create: if isSignedIn()
         && isValidId(matchId)
         && isValidMatchAnalysis(incoming())
@@ -139,13 +209,14 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['isPublic', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sharedWithUids', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'homeTeam', 'awayTeam', 'homeScore', 'awayScore',
             'durationSeconds', 'videoId', 'videoMimeType', 'videoSizeBytes', 'resolutionLabel',
             'possessionHome', 'possessionAway', 'summary',
             'homeStrengths', 'homeWeaknesses', 'awayStrengths', 'awayWeaknesses',
             'tacticalRecommendations', 'nextMatchPrep', 'trainingProgram',
-            'playerStats', 'liveEvents', 'isPublic', 'updatedAt'
+            'playerStats', 'liveEvents', 'sharedWithUids', 'isPublic', 'updatedAt'
           ])
         );
       allow delete: if isSignedIn()
