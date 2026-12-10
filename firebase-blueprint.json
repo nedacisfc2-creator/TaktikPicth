@@ -1,0 +1,215 @@
+{
+  "entities": {
+    "CoachProfile": {
+      "title": "CoachProfile",
+      "description": "Private coach profile and club preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth user ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Coach full name.",
+          "maxLength": 100
+        },
+        "clubName": {
+          "type": "string",
+          "description": "Club or academy name.",
+          "maxLength": 100
+        },
+        "sportFocus": {
+          "type": "string",
+          "description": "Primary sport discipline.",
+          "enum": ["futsal", "football", "both"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "sportFocus", "createdAt", "updatedAt"]
+    },
+    "MatchAnalysis": {
+      "title": "MatchAnalysis",
+      "description": "Saved football or futsal match video metadata, real-time tactical report, player stats, and training plan.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner coach UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the match report can be viewed via shared link."
+        },
+        "title": {
+          "type": "string",
+          "description": "Match title.",
+          "maxLength": 140
+        },
+        "sport": {
+          "type": "string",
+          "description": "Sport type.",
+          "enum": ["futsal", "football"]
+        },
+        "sourceType": {
+          "type": "string",
+          "description": "Capture source.",
+          "enum": ["live", "upload"]
+        },
+        "homeTeam": {
+          "type": "string",
+          "description": "Home team name.",
+          "maxLength": 80
+        },
+        "awayTeam": {
+          "type": "string",
+          "description": "Away team name.",
+          "maxLength": 80
+        },
+        "homeScore": {
+          "type": "number",
+          "description": "Home team score."
+        },
+        "awayScore": {
+          "type": "number",
+          "description": "Away team score."
+        },
+        "durationSeconds": {
+          "type": "number",
+          "description": "Match or clip duration in seconds."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Server video identifier for HD streaming and download.",
+          "maxLength": 128
+        },
+        "videoMimeType": {
+          "type": "string",
+          "description": "MIME type of stored HD video.",
+          "maxLength": 64
+        },
+        "videoSizeBytes": {
+          "type": "number",
+          "description": "Size of video file in bytes."
+        },
+        "resolutionLabel": {
+          "type": "string",
+          "description": "Video resolution label.",
+          "maxLength": 32
+        },
+        "possessionHome": {
+          "type": "number",
+          "description": "Home team possession percentage."
+        },
+        "possessionAway": {
+          "type": "number",
+          "description": "Away team possession percentage."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Executive tactical match overview.",
+          "maxLength": 4000
+        },
+        "homeStrengths": {
+          "type": "array",
+          "description": "Home team tactical strengths."
+        },
+        "homeWeaknesses": {
+          "type": "array",
+          "description": "Home team tactical weaknesses."
+        },
+        "awayStrengths": {
+          "type": "array",
+          "description": "Away team tactical strengths."
+        },
+        "awayWeaknesses": {
+          "type": "array",
+          "description": "Away team tactical weaknesses."
+        },
+        "tacticalRecommendations": {
+          "type": "array",
+          "description": "Automatic AI tactical adjustments."
+        },
+        "nextMatchPrep": {
+          "type": "array",
+          "description": "Preparation plan for upcoming match."
+        },
+        "trainingProgram": {
+          "type": "array",
+          "description": "Customized training drills based on match telemetry."
+        },
+        "playerStats": {
+          "type": "array",
+          "description": "Detailed per-player stats and movement analysis."
+        },
+        "liveEvents": {
+          "type": "array",
+          "description": "Timestamped live tactical alerts and observations."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "isPublic",
+        "title",
+        "sport",
+        "sourceType",
+        "homeTeam",
+        "awayTeam",
+        "homeScore",
+        "awayScore",
+        "durationSeconds",
+        "videoId",
+        "videoMimeType",
+        "videoSizeBytes",
+        "resolutionLabel",
+        "possessionHome",
+        "possessionAway",
+        "summary",
+        "homeStrengths",
+        "homeWeaknesses",
+        "awayStrengths",
+        "awayWeaknesses",
+        "tacticalRecommendations",
+        "nextMatchPrep",
+        "trainingProgram",
+        "playerStats",
+        "liveEvents",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/CoachProfile" },
+      "description": "Private coach profile document keyed by Firebase Auth UID."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchAnalysis" },
+      "description": "Saved match analyses, player metrics, and tactical blueprints."
+    }
+  }
+}

@@ -1,0 +1,114 @@
+export type SportType = 'futsal' | 'football';
+export type CaptureSourceType = 'live' | 'upload';
+
+export interface PlayerMovementVector {
+  id: string;
+  label: string;
+  team: 'home' | 'away';
+  x: number; // 0-100 pitch X
+  y: number; // 0-100 pitch Y
+  dx: number; // velocity vector X (-25..25)
+  dy: number; // velocity vector Y (-25..25)
+  role: string;
+  action: string;
+  speedTag: 'sprint' | 'jog' | 'hold';
+}
+
+export interface LiveTacticalUpdate {
+  timestampSec: number;
+  tacticalAlert: string;
+  urgency: 'normal' | 'warning' | 'critical';
+  formationHome: string;
+  formationAway: string;
+  possessionEstimateHome: number;
+  momentum: 'home' | 'away' | 'balanced';
+  keyObservation: string;
+  recommendedAction: string;
+  playerMovements: PlayerMovementVector[];
+}
+
+export interface TacticalRecommendation {
+  phase: string;
+  title: string;
+  instruction: string;
+  targetZone: string;
+  expectedImpact: string;
+}
+
+export interface NextMatchPrepItem {
+  priority: 'Tinggi' | 'Sedang' | 'Utama';
+  area: string;
+  actionPlan: string;
+  opponentCounter: string;
+}
+
+export interface TrainingDrill {
+  day: string;
+  sessionTitle: string;
+  focusArea: string;
+  durationMinutes: number;
+  intensity: 'Tinggi' | 'Sedang' | 'Pemulihan';
+  drillDescription: string;
+  targetPlayers: string;
+}
+
+export interface PlayerMatchStat {
+  playerNumber: number;
+  name: string;
+  team: 'home' | 'away';
+  position: string;
+  minutesPlayed: number;
+  goals: number;
+  assists: number;
+  shots: number;
+  shotsOnTarget: number;
+  passesCompleted: number;
+  passAccuracy: number;
+  interceptions: number;
+  tackles: number;
+  sprintCount: number;
+  distanceKm: number;
+  rating: number;
+  primaryZone: string;
+  movementAnalysis: string;
+  pitchX: number;
+  pitchY: number;
+}
+
+export interface MatchAnalysisRecord {
+  id: string;
+  ownerId: string;
+  isPublic: boolean;
+  title: string;
+  sport: SportType;
+  sourceType: CaptureSourceType;
+  homeTeam: string;
+  awayTeam: string;
+  homeScore: number;
+  awayScore: number;
+  durationSeconds: number;
+  videoId: string;
+  videoMimeType: string;
+  videoSizeBytes: number;
+  resolutionLabel: string;
+  possessionHome: number;
+  possessionAway: number;
+  summary: string;
+  homeStrengths: string[];
+  homeWeaknesses: string[];
+  awayStrengths: string[];
+  awayWeaknesses: string[];
+  tacticalRecommendations: TacticalRecommendation[];
+  nextMatchPrep: NextMatchPrepItem[];
+  trainingProgram: TrainingDrill[];
+  playerStats: PlayerMatchStat[];
+  liveEvents: LiveTacticalUpdate[];
+  createdAtMs?: number;
+}
+
+export interface CoachProfile {
+  uid: string;
+  displayName: string;
+  clubName: string;
+  sportFocus: 'futsal' | 'football' | 'both';
+}

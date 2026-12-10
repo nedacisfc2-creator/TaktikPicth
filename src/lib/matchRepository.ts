@@ -1,0 +1,296 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  limit,
+  serverTimestamp,
+  Timestamp,
+} from 'firebase/firestore';
+import { db, auth, handleFirestoreError, OperationType } from './firebase';
+import type { MatchAnalysisRecord, CoachProfile } from '../types/tactics';
+
+const LOCAL_STORAGE_KEY = 'taktikpitch_local_matches_v1';
+
+function sanitizeId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `match_${Date.now()}`;
+}
+
+function clampString(val: string | undefined, max: number): string {
+  return (val || '').slice(0, max);
+}
+
+function clampStringArray(arr: string[] | undefined, maxItems: number, maxLen = 480): string[] {
+  if (!Array.isArray(arr)) return [];
+  return arr.slice(0, maxItems).map((item) => String(item).slice(0, maxLen));
+}
+
+export async function ensureCoachProfile(userId: string, displayName: string): Promise<CoachProfile> {
+  const safeUid = sanitizeId(userId);
+  const ref = doc(db, 'users', safeUid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const d = snap.data();
+      return {
+        uid: safeUid,
+        displayName: String(d.displayName || displayName),
+        clubName: String(d.clubName || ''),
+        sportFocus: (d.sportFocus as CoachProfile['sportFocus']) || 'both',
+      };
+    }
+    const payload = {
+      uid: safeUid,
+      displayName: clampString(displayName || 'Pelatih', 100),
+      clubName: '',
+      sportFocus: 'both' as const,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, payload);
+    return {
+      uid: safeUid,
+      displayName: payload.displayName,
+      clubName: '',
+      sportFocus: 'both',
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${safeUid}`);
+  }
+}
+
+export async function updateCoachProfile(profile: CoachProfile): Promise<void> {
+  const safeUid = sanitizeId(profile.uid);
+  const ref = doc(db, 'users', safeUid);
+  try {
+    await updateDoc(ref, {
+      displayName: clampString(profile.displayName, 100),
+      clubName: clampString(profile.clubName, 100),
+      sportFocus: profile.sportFocus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${safeUid}`);
+  }
+}
+
+function sanitizeRecordArray<T>(arr: T[] | undefined, maxItems: number): T[] {
+  if (!Array.isArray(arr)) return [];
+  return arr.slice(0, maxItems).map((item) => JSON.parse(JSON.stringify(item)) as T);
+}
+
+function toFirestoreMatchPayload(match: MatchAnalysisRecord, ownerId: string, isCreate: boolean) {
+  const base = {
+    isPublic: Boolean(match.isPublic),
+    title: clampString(match.title || `${match.homeTeam} vs ${match.awayTeam}`, 140),
+    sport: match.sport === 'football' ? 'football' : 'futsal',
+    sourceType: match.sourceType === 'live' ? 'live' : 'upload',
+    homeTeam: clampString(match.homeTeam || 'Tim Home', 80),
+    awayTeam: clampString(match.awayTeam || 'Tim Away', 80),
+    homeScore: Math.max(0, Math.min(99, Math.round(Number(match.homeScore) || 0))),
+    awayScore: Math.max(0, Math.min(99, Math.round(Number(match.awayScore) || 0))),
+    durationSeconds: Math.max(0, Math.min(86400, Math.round(Number(match.durationSeconds) || 0))),
+    videoId: clampString(match.videoId, 128),
+    videoMimeType: clampString(match.videoMimeType, 64),
+    videoSizeBytes: Math.max(0, Number(match.videoSizeBytes) || 0),
+    resolutionLabel: clampString(match.resolutionLabel || 'HD 1080p', 32),
+    possessionHome: Math.max(0, Math.min(100, Math.round(Number(match.possessionHome) || 50))),
+    possessionAway: Math.max(0, Math.min(100, Math.round(Number(match.possessionAway) || 50))),
+    summary: clampString(match.summary, 3900),
+    homeStrengths: clampStringArray(match.homeStrengths, 8),
+    homeWeaknesses: clampStringArray(match.homeWeaknesses, 8),
+    awayStrengths: clampStringArray(match.awayStrengths, 8),
+    awayWeaknesses: clampStringArray(match.awayWeaknesses, 8),
+    tacticalRecommendations: sanitizeRecordArray(match.tacticalRecommendations, 14),
+    nextMatchPrep: sanitizeRecordArray(match.nextMatchPrep, 14),
+    trainingProgram: sanitizeRecordArray(match.trainingProgram, 14),
+    playerStats: sanitizeRecordArray(match.playerStats, 24),
+    liveEvents: sanitizeRecordArray(match.liveEvents, 50),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (isCreate) {
+    return {
+      ...base,
+      ownerId: sanitizeId(ownerId),
+      createdAt: serverTimestamp(),
+    };
+  }
+  return base;
+}
+
+export async function saveMatchRecord(match: MatchAnalysisRecord): Promise<MatchAnalysisRecord> {
+  // Always keep a fast local cache copy as well
+  saveLocalMatch(match);
+
+  const user = auth.currentUser;
+  if (!user) {
+    return match;
+  }
+
+  const safeId = sanitizeId(match.id);
+  const docRef = doc(db, 'matches', safeId);
+
+  try {
+    const existing = await getDoc(docRef);
+    if (existing.exists() && existing.data()?.ownerId === user.uid) {
+      const payload = toFirestoreMatchPayload(match, user.uid, false);
+      await updateDoc(docRef, payload);
+    } else {
+      const payload = toFirestoreMatchPayload(match, user.uid, true);
+      await setDoc(docRef, payload);
+    }
+    const synced = { ...match, id: safeId, ownerId: user.uid };
+    saveLocalMatch(synced);
+    return synced;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `matches/${safeId}`);
+  }
+}
+
+export async function syncLocalMatchesToCloud(userId: string): Promise<void> {
+  const local = loadLocalMatches();
+  const unsynced = local.filter((m) => !m.ownerId || m.ownerId === 'local');
+  for (const item of unsynced) {
+    try {
+      await saveMatchRecord({ ...item, ownerId: userId });
+    } catch {
+      // Skip individual sync errors so login flow remains smooth
+    }
+  }
+}
+
+export async function toggleMatchPublicShare(matchId: string, isPublic: boolean): Promise<void> {
+  const local = loadLocalMatches();
+  const updatedLocal = local.map((m) => (m.id === matchId ? { ...m, isPublic } : m));
+  localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updatedLocal));
+
+  if (!auth.currentUser) return;
+  const safeId = sanitizeId(matchId);
+  const docRef = doc(db, 'matches', safeId);
+  try {
+    await updateDoc(docRef, {
+      isPublic,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `matches/${safeId}`);
+  }
+}
+
+export async function deleteMatchRecord(matchId: string): Promise<void> {
+  const local = loadLocalMatches().filter((m) => m.id !== matchId);
+  localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(local));
+
+  if (!auth.currentUser) return;
+  const safeId = sanitizeId(matchId);
+  try {
+    await deleteDoc(doc(db, 'matches', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `matches/${safeId}`);
+  }
+}
+
+function docToMatchRecord(id: string, d: Record<string, unknown>): MatchAnalysisRecord {
+  const created = d.createdAt instanceof Timestamp ? d.createdAt.toMillis() : Date.now();
+  return {
+    id,
+    ownerId: String(d.ownerId || ''),
+    isPublic: Boolean(d.isPublic),
+    title: String(d.title || 'Pertandingan'),
+    sport: d.sport === 'football' ? 'football' : 'futsal',
+    sourceType: d.sourceType === 'live' ? 'live' : 'upload',
+    homeTeam: String(d.homeTeam || 'Tim Home'),
+    awayTeam: String(d.awayTeam || 'Tim Away'),
+    homeScore: Number(d.homeScore || 0),
+    awayScore: Number(d.awayScore || 0),
+    durationSeconds: Number(d.durationSeconds || 0),
+    videoId: String(d.videoId || ''),
+    videoMimeType: String(d.videoMimeType || ''),
+    videoSizeBytes: Number(d.videoSizeBytes || 0),
+    resolutionLabel: String(d.resolutionLabel || 'HD 1080p'),
+    possessionHome: Number(d.possessionHome || 50),
+    possessionAway: Number(d.possessionAway || 50),
+    summary: String(d.summary || ''),
+    homeStrengths: Array.isArray(d.homeStrengths) ? (d.homeStrengths as string[]) : [],
+    homeWeaknesses: Array.isArray(d.homeWeaknesses) ? (d.homeWeaknesses as string[]) : [],
+    awayStrengths: Array.isArray(d.awayStrengths) ? (d.awayStrengths as string[]) : [],
+    awayWeaknesses: Array.isArray(d.awayWeaknesses) ? (d.awayWeaknesses as string[]) : [],
+    tacticalRecommendations: Array.isArray(d.tacticalRecommendations)
+      ? (d.tacticalRecommendations as MatchAnalysisRecord['tacticalRecommendations'])
+      : [],
+    nextMatchPrep: Array.isArray(d.nextMatchPrep)
+      ? (d.nextMatchPrep as MatchAnalysisRecord['nextMatchPrep'])
+      : [],
+    trainingProgram: Array.isArray(d.trainingProgram)
+      ? (d.trainingProgram as MatchAnalysisRecord['trainingProgram'])
+      : [],
+    playerStats: Array.isArray(d.playerStats)
+      ? (d.playerStats as MatchAnalysisRecord['playerStats'])
+      : [],
+    liveEvents: Array.isArray(d.liveEvents)
+      ? (d.liveEvents as MatchAnalysisRecord['liveEvents'])
+      : [],
+    createdAtMs: created,
+  };
+}
+
+export async function fetchCoachMatches(): Promise<MatchAnalysisRecord[]> {
+  const local = loadLocalMatches();
+  const user = auth.currentUser;
+  if (!user) return local;
+
+  const colRef = collection(db, 'matches');
+  try {
+    const q = query(
+      colRef,
+      where('ownerId', '==', user.uid),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    const remote = snap.docs.map((docSnap) => docToMatchRecord(docSnap.id, docSnap.data()));
+    const remoteIds = new Set(remote.map((r) => r.id));
+    const merged = [...remote, ...local.filter((l) => !remoteIds.has(l.id) && l.ownerId === 'local')];
+    return merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'matches');
+  }
+}
+
+export async function fetchSharedMatchById(matchId: string): Promise<MatchAnalysisRecord | null> {
+  const safeId = sanitizeId(matchId);
+  const localMatch = loadLocalMatches().find((m) => m.id === safeId);
+  try {
+    const snap = await getDoc(doc(db, 'matches', safeId));
+    if (snap.exists()) {
+      return docToMatchRecord(snap.id, snap.data());
+    }
+    return localMatch || null;
+  } catch (err) {
+    if (localMatch) return localMatch;
+    handleFirestoreError(err, OperationType.GET, `matches/${safeId}`);
+  }
+}
+
+export function loadLocalMatches(): MatchAnalysisRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalMatch(match: MatchAnalysisRecord): void {
+  const existing = loadLocalMatches();
+  const filtered = existing.filter((m) => m.id !== match.id);
+  const updated = [{ ...match, createdAtMs: match.createdAtMs || Date.now() }, ...filtered].slice(0, 30);
+  localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updated));
+}

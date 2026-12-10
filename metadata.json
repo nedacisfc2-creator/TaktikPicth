@@ -1,0 +1,6 @@
+{
+  "name": "TaktikPitch",
+  "description": "Platform analisis pertandingan sepak bola dan futsal real-time dengan statistik pemain lengkap, rekomendasi taktik otomatis, dan perencana latihan.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
